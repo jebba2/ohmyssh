@@ -189,6 +189,12 @@ class _Handler(paramiko.ServerInterface):
         self._server.cancelledRemoteForwards.append((address, port))
         listener = self._remoteListeners.pop((address, port), None)
         if listener is not None:
+            # On Linux a close alone leaves the port taking connections until the serving
+            # thread's wait in accept ends; shutting the socket down stops it at once.
+            try:
+                listener.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # Windows and macOS will not shut down a listening socket; their close is enough.
             listener.close()
 
     def _serveRemoteForward(self, listener: socket.socket, serverAddress: tuple[str, int]) -> None:
