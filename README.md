@@ -234,13 +234,13 @@ See [TESTPLAN.md](TESTPLAN.md) for the manual checklist.
 ## Project layout
 
 ```
-src/ohmyssh/core/   hosts, sshconfig, forwards, metrics, ssh, connections, tunnel, socks, keys, sftp, terminal, config (no Qt)
-src/ohmyssh/ui/     terminalWidget, hostCard, dashboard, dialogs, filePane, sftpTab, sftpBridge, mainWindow, workers
+src/ohmyssh/core/   hosts, sshconfig, forwards, metrics, ssh, connections, tunnel, socks, keys, sftp, textFiles, terminal, config (no Qt)
+src/ohmyssh/ui/     terminalWidget, hostCard, dashboard, dialogs, filePane, sftpTab, sftpBridge, remoteEdits, mainWindow, workers
 tests/                pytest suite, including the in-process SSH test server
 examples/             runnable usage examples
 scripts/              build_windows.py, build_macos.py, build_linux.py, build_icon.py
 .github/workflows/    release.yml, builds and attaches the Windows, macOS, and Linux apps when a release is published
-working/              logs, build artifacts (ignored by git)
+working/              logs, build artifacts, working copies of remote files open in an editor (ignored by git)
 ```
 
 ## License
