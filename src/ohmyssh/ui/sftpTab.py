@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QProcess, Qt, QThreadPool, Signal
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -25,8 +25,10 @@ from PySide6.QtWidgets import (
 from ohmyssh.core.connections import ConnectionPool
 from ohmyssh.core.hosts import Host
 from ohmyssh.core.sftp import FileEntry, TransferProgress, TransferResult, localRoots, removeLocal, renameLocal
+from ohmyssh.core.textFiles import EditorError, editorCommand, looksLikeText
 from ohmyssh.ui.elidedLabel import ElidedLabel
 from ohmyssh.ui.filePane import FilePane, acceptAsCopy, formatSize
+from ohmyssh.ui.remoteEdits import RemoteEdits
 from ohmyssh.ui.sftpBridge import SftpBridge
 from ohmyssh.ui.workers import LocalListWorker
 
@@ -94,12 +96,16 @@ class SftpTab(QWidget):
         host: Host,
         pool: ConnectionPool,
         threadPool: QThreadPool,
+        textEditor: str,
+        editCopiesDir: Path,
         prompts: SftpPrompts | None = None,
         parent: QWidget | None = None,
     ) -> None:
+        """``textEditor`` is the ``text_editor`` setting; ``editCopiesDir`` holds working copies of remote files."""
         super().__init__(parent)
         self.host = host
         self._threadPool = threadPool
+        self._textEditor = textEditor
         self._prompts = prompts or dialogSftpPrompts(self)
         self._liveSignals: set[QObject] = set()
         # Upload batches waiting for their existence check, oldest first.
@@ -120,6 +126,10 @@ class SftpTab(QWidget):
         self._bridge.transferFailed.connect(self._onTransferFailed)
         self._bridge.transferCancelled.connect(lambda: self.showStatus("Transfer cancelled"))
         self._bridge.transfersIdle.connect(self._onTransfersIdle)
+        # The prompts are looked up at the time of asking, so answers swapped in later are used.
+        self._edits = RemoteEdits(self._bridge, host.name, editCopiesDir, lambda question: self._prompts.confirm(question), self)
+        self._edits.copyReady.connect(self._onEditCopyReady)
+        self._edits.statusChanged.connect(self.showStatus)
 
         self.statusLabel = QLabel("")
         self.statusLabel.setObjectName("terminalStatus")
@@ -129,7 +139,9 @@ class SftpTab(QWidget):
         self.localPane.navigateRequested.connect(self.listLocal)
         self.localPane.selectionChanged.connect(self._updateButtons)
         self.localPane.entriesDropped.connect(self._onEntriesDroppedOnLocal)
+        self.localPane.fileActivated.connect(self.openLocalFile)
         self.remotePane = FilePane(host.name)
+        self.remotePane.fileActivated.connect(self.openRemoteFile)
         self.remotePane.navigateRequested.connect(self.listRemote)
         self.remotePane.selectionChanged.connect(self._updateButtons)
         self.remotePane.entriesDropped.connect(self._onEntriesDroppedOnRemote)
@@ -247,7 +259,12 @@ class SftpTab(QWidget):
             self.listLocal(str(Path.home()))
 
     def shutdown(self) -> None:
-        """Close the session and stop its threads; a running transfer is cut off."""
+        """Close the session and stop its threads; a running transfer is cut off.
+
+        Working copies of remote files are removed, so an edit saved in the
+        last moment before closing may not reach the host.
+        """
+        self._edits.shutdown()
         self._bridge.shutdown()
 
     # Listing
@@ -397,6 +414,51 @@ class SftpTab(QWidget):
             operation()
         except OSError as error:
             self.showStatus(f"{failure}: {error}")
+            return False
+        return True
+
+    # Opening files in a text editor
+
+    def openLocalFile(self, entry: FileEntry) -> None:
+        """Open a local file in the text editor."""
+        self._openInEditor(Path(entry.path))
+
+    def openRemoteFile(self, entry: FileEntry) -> None:
+        """Open a remote file in the text editor through a working copy that is saved back to the host.
+
+        A file that is already open goes to its existing working copy, so
+        edits made there are not lost to a fresh download.
+        """
+        if not self._bridge.isConnected():
+            return
+        workingCopy = self._edits.copyOf(entry.path)
+        if workingCopy is not None:
+            self._openInEditor(workingCopy)
+            return
+        try:
+            self._edits.fetch(entry)
+        except OSError as error:
+            self.showStatus(f"Could not make a working copy of {entry.name}: {error}")
+            return
+        self._showTransferStrip(f"Opening {entry.name}...")
+
+    def _onEditCopyReady(self, localPath: str) -> None:
+        workingCopy = Path(localPath)
+        if not self._openInEditor(workingCopy):
+            self._edits.discard(workingCopy)
+
+    def _openInEditor(self, path: Path) -> bool:
+        """Start the text editor on ``path``; says why above the panes and returns False when it could not."""
+        try:
+            if not looksLikeText(path):
+                self.showStatus(f"{path.name} does not look like a text file, so it was not opened")
+                return False
+            command = editorCommand(self._textEditor, path)
+        except (OSError, EditorError) as error:
+            self.showStatus(f"Could not open {path.name}: {error}")
+            return False
+        if not QProcess.startDetached(command[0], command[1:]):
+            self.showStatus(f"Could not start {command[0]}")
             return False
         return True
 

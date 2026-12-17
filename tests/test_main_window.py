@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socket
+import sys
 import time
 import tomllib
 from collections.abc import Iterator
@@ -48,6 +49,7 @@ def _window(
     sshConfigHosts: list[Host] | None = None,
     prompts: list[str] | None = None,
     answer: str | None = None,
+    textEditor: str = "",
 ) -> MainWindow:
     def prompt(host: Host) -> str | None:
         if prompts is not None:
@@ -58,10 +60,11 @@ def _window(
     for configHost in sshConfigHosts or []:
         editor.upsertHost(configHost)
     window = MainWindow(
-        settings=AppSettings(refreshIntervalSeconds=3600),
+        settings=AppSettings(refreshIntervalSeconds=3600, textEditor=textEditor),
         hostStore=store,
         sshConfig=editor,
         knownHostsPath=tmp_path / "known_hosts",
+        editCopiesDir=tmp_path / "edits",
         passwordPrompt=prompt,
     )
     qtbot.addWidget(window)
@@ -1252,3 +1255,152 @@ def test_shutdown_does_not_wait_for_a_host_that_never_answers(
     started = time.monotonic()
     window.shutdown()
     assert time.monotonic() - started < 3.0
+
+
+# Opening text files in an editor
+
+
+def _recordingScript(marker: Path) -> bytes:
+    """Python source that writes its own path into ``marker`` when run.
+
+    These tests name the Python interpreter as the text editor, so opening a
+    file that holds this runs it, which shows that the editor was started and
+    which file it was given.
+    """
+    return f"import pathlib\npathlib.Path({str(marker)!r}).write_text(__file__, encoding='utf-8')\n".encode()
+
+
+def _openedFile(qtbot: QtBot, marker: Path) -> Path:
+    """Wait for the stand-in editor to start and return the file it was given."""
+    qtbot.waitUntil(lambda: marker.exists() and marker.read_text(encoding="utf-8") != "", timeout=WAIT_MS)
+    return Path(marker.read_text(encoding="utf-8"))
+
+
+def _doubleClickRow(qtbot: QtBot, pane: FilePane, name: str) -> None:
+    item = pane.table.item(pane.names().index(name), 0)
+    center = pane.table.visualItemRect(item).center()
+    qtbot.mouseClick(pane.table.viewport(), Qt.MouseButton.LeftButton, pos=center)
+    qtbot.mouseDClick(pane.table.viewport(), Qt.MouseButton.LeftButton, pos=center)
+
+
+def _editingTab(
+    qtbot: QtBot, sftpServer: TestSshServer, clientKeyFile: Path, store: HostStore, tmp_path: Path,
+    windows: list[MainWindow], textEditor: str = sys.executable,
+) -> SftpTab:
+    """An SFTP tab on the test server, with ``tmp_path/local`` on the left and Python standing in as the editor."""
+    localDir = tmp_path / "local"
+    localDir.mkdir(exist_ok=True)
+    host = hostFor(sftpServer, identityFile=clientKeyFile)
+    store.add(host)
+    window = _window(qtbot, store, tmp_path, textEditor=textEditor)
+    windows.append(window)
+    window.show()
+    return _openSftpTab(qtbot, window, host, localDir)
+
+
+def test_double_clicking_a_local_text_file_opens_it_in_the_configured_editor(
+    qtbot: QtBot, sftpServer: TestSshServer, clientKeyFile: Path, store: HostStore, tmp_path: Path,
+    windows: list[MainWindow],
+) -> None:
+    localDir = tmp_path / "local"
+    localDir.mkdir()
+    marker = tmp_path / "opened.txt"
+    (localDir / "note.txt").write_bytes(_recordingScript(marker))
+    tab = _editingTab(qtbot, sftpServer, clientKeyFile, store, tmp_path, windows)
+    _doubleClickRow(qtbot, tab.localPane, "note.txt")
+    assert _openedFile(qtbot, marker) == localDir / "note.txt"
+    assert not (tmp_path / "edits").exists()
+
+
+def test_a_file_that_is_not_text_and_an_editor_that_is_missing_are_reported(
+    qtbot: QtBot, sftpServer: TestSshServer, clientKeyFile: Path, store: HostStore, tmp_path: Path,
+    windows: list[MainWindow],
+) -> None:
+    localDir = tmp_path / "local"
+    localDir.mkdir()
+    (localDir / "photo.jpg").write_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00")
+    (localDir / "note.txt").write_bytes(b"hello\n")
+    tab = _editingTab(qtbot, sftpServer, clientKeyFile, store, tmp_path, windows, textEditor="no-such-editor-anywhere")
+    _doubleClickRow(qtbot, tab.localPane, "photo.jpg")
+    assert tab.statusLabel.text() == "photo.jpg does not look like a text file, so it was not opened"
+    _doubleClickRow(qtbot, tab.localPane, "note.txt")
+    assert tab.statusLabel.text().startswith("Could not open note.txt: The text editor no-such-editor-anywhere was not found")
+    assert not tab.statusLabel.isHidden()
+
+
+def test_double_clicking_a_remote_text_file_opens_a_working_copy_and_saving_it_updates_the_host(
+    qtbot: QtBot, sftpServer: TestSshServer, clientKeyFile: Path, store: HostStore, tmp_path: Path,
+    windows: list[MainWindow],
+) -> None:
+    remote = _sftpRoot(sftpServer) / "app.conf"
+    marker = tmp_path / "opened.txt"
+    remote.write_bytes(_recordingScript(marker))
+    tab = _editingTab(qtbot, sftpServer, clientKeyFile, store, tmp_path, windows)
+
+    _doubleClickRow(qtbot, tab.remotePane, "app.conf")
+    workingCopy = _openedFile(qtbot, marker)
+    assert workingCopy.name == "app.conf"
+    assert tmp_path / "edits" in workingCopy.parents
+    assert workingCopy.read_bytes() == remote.read_bytes()
+
+    # Opening it again goes to the same working copy instead of fetching a second one.
+    marker.unlink()
+    _doubleClickRow(qtbot, tab.remotePane, "app.conf")
+    assert _openedFile(qtbot, marker) == workingCopy
+    assert len(list((tmp_path / "edits").iterdir())) == 1
+
+    for contents in (b"port = 8080\n", b"port = 8443\nlog = on\n"):
+        workingCopy.write_bytes(contents)
+        qtbot.waitUntil(lambda: remote.read_bytes() == contents, timeout=WAIT_MS)
+        qtbot.waitUntil(lambda: tab.statusLabel.text() == "Saved app.conf to box", timeout=WAIT_MS)
+        qtbot.waitUntil(lambda: tab.transferStrip.isHidden(), timeout=WAIT_MS)
+
+
+def test_saving_over_a_file_that_changed_on_the_host_asks_first(
+    qtbot: QtBot, sftpServer: TestSshServer, clientKeyFile: Path, store: HostStore, tmp_path: Path,
+    windows: list[MainWindow],
+) -> None:
+    remote = _sftpRoot(sftpServer) / "app.conf"
+    marker = tmp_path / "opened.txt"
+    remote.write_bytes(_recordingScript(marker))
+    tab = _editingTab(qtbot, sftpServer, clientKeyFile, store, tmp_path, windows)
+    asked: list[str] = []
+    answers = [False, True]
+    windows[0].sftpPrompts.confirm = lambda question: (asked.append(question), answers.pop(0))[1]
+    _doubleClickRow(qtbot, tab.remotePane, "app.conf")
+    workingCopy = _openedFile(qtbot, marker)
+
+    remote.write_bytes(b"changed on the host by someone else\n")
+    workingCopy.write_bytes(b"mine\n")
+    qtbot.waitUntil(lambda: len(asked) == 1, timeout=WAIT_MS)
+    assert asked[0] == "app.conf changed on box after you opened it. Replace it with your version?"
+    qtbot.waitUntil(lambda: tab.statusLabel.text() == "app.conf was not saved to box", timeout=WAIT_MS)
+    assert remote.read_bytes() == b"changed on the host by someone else\n"
+
+    workingCopy.write_bytes(b"mine, saved a second time\n")
+    qtbot.waitUntil(lambda: remote.read_bytes() == b"mine, saved a second time\n", timeout=WAIT_MS)
+    assert len(asked) == 2
+
+
+def test_a_remote_file_that_is_not_text_is_not_opened_and_working_copies_go_when_the_tab_closes(
+    qtbot: QtBot, sftpServer: TestSshServer, clientKeyFile: Path, store: HostStore, tmp_path: Path,
+    windows: list[MainWindow],
+) -> None:
+    root = _sftpRoot(sftpServer)
+    marker = tmp_path / "opened.txt"
+    (root / "app.conf").write_bytes(_recordingScript(marker))
+    (root / "blob.bin").write_bytes(b"\x00\x01\x02" * 100)
+    tab = _editingTab(qtbot, sftpServer, clientKeyFile, store, tmp_path, windows)
+
+    _doubleClickRow(qtbot, tab.remotePane, "blob.bin")
+    qtbot.waitUntil(
+        lambda: tab.statusLabel.text() == "blob.bin does not look like a text file, so it was not opened", timeout=WAIT_MS
+    )
+    assert list((tmp_path / "edits").iterdir()) == []
+
+    _doubleClickRow(qtbot, tab.remotePane, "app.conf")
+    workingCopy = _openedFile(qtbot, marker)
+    windows[0].closeTab(1)
+    qtbot.waitUntil(lambda: windows[0].tabs.count() == 1, timeout=WAIT_MS)
+    assert not workingCopy.exists()
+    assert list((tmp_path / "edits").iterdir()) == []

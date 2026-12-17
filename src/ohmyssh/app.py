@@ -87,6 +87,7 @@ def main() -> int:
         hostStore=hostStore,
         sshConfig=sshConfig,
         knownHostsPath=Path.home() / ".ssh" / "known_hosts",
+        editCopiesDir=paths.editCopiesDir,
         firstRunMarker=paths.firstRunMarker,
     )
     window.show()

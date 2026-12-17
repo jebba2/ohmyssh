@@ -71,6 +71,11 @@ class AppPaths:
     def logFile(self) -> Path:
         return self.workingDir / "logs" / f"{APP_NAME}.log"
 
+    @property
+    def editCopiesDir(self) -> Path:
+        """Holds working copies of remote files while they are open in the text editor."""
+        return self.workingDir / "edits"
+
 
 def migrateLegacyConfigDir(paths: AppPaths) -> bool:
     """Move a config folder left by the old app name to the current one.

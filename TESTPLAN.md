@@ -194,6 +194,16 @@ Keep this file current with the features and commands that exist. Tick the boxes
 - [ ] Holding Shift while dragging from Explorer (a move) still uploads and still leaves the original in place
 - [ ] Dropping a drive (`C:\`) or two files named alike from Explorer shows "Not uploaded: ..." naming them, and the rest upload
 - [ ] A drag that would replace existing items asks "Replace N item(s)?" first
+- [ ] Double-clicking a local text file opens it in Notepad (Windows), the default text editor (macOS), or the `xdg-open` handler (Linux)
+- [ ] Double-clicking a remote text file shows "Opening ..." in the strip, then opens a copy from `working/edits/<random>/` in the editor; the copy has the remote file's name
+- [ ] Saving in the editor shows "Saved <name> to <host>" above the panes within a couple of seconds, and `cat` on the host shows the new contents; `ls -l` shows the same permissions as before
+- [ ] Double-clicking the same remote file again opens the existing copy, with your edits, and makes no second folder under `working/edits`
+- [ ] After `echo x >> file` on the host, saving in the editor asks "<name> changed on <host> after you opened it. Replace it with your version?"; No leaves the host's version and shows "<name> was not saved to <host>", Yes replaces it
+- [ ] Saving a file you may not write on the host shows "Saving <name>: skipped 1 item(s)" with the reason, and the remote file is still there, unchanged
+- [ ] Double-clicking an image or other binary file, local or remote, shows "... does not look like a text file, so it was not opened" and starts no program
+- [ ] Double-clicking a remote file over 10 MB shows "Opening ... failed: ... is too large to open in an editor"
+- [ ] `text_editor = 'C:\Program Files\Notepad++\notepad++.exe'` in `config.toml` opens files in that program after a restart; a name that is not installed shows "Could not open ...: The text editor ... was not found"; a `.bat` or `.cmd` file is refused as a batch file
+- [ ] Closing the SFTP tab removes its folders under `working/edits`
 - [ ] `Ctrl+K` lists the SFTP tab as "<host> (files, tab N)" and Enter switches to it
 - [ ] Closing the tab closes its SFTP channels (two fewer sessions in the server's log)
 

@@ -99,12 +99,15 @@ class MainWindow(QMainWindow):
         hostStore: HostStore,
         sshConfig: SshConfigEditor,
         knownHostsPath: Path | None,
+        editCopiesDir: Path,
         passwordPrompt: PasswordPrompt | None = None,
         firstRunMarker: Path | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._settings = settings
+        # Where SFTP tabs keep working copies of remote files that are open in the text editor.
+        self._editCopiesDir = editCopiesDir
         # Written once the first-launch key setup has been offered; None turns the walkthrough off.
         self.firstRunMarker = firstRunMarker
         self.firstRunPrompts = dialogFirstRunPrompts(self)
@@ -571,7 +574,9 @@ class MainWindow(QMainWindow):
 
     def openSftp(self, host: Host) -> None:
         """Open a new tab with a two-pane file browser for the host."""
-        tab = SftpTab(host, self._pool, self._threadPool, prompts=self.sftpPrompts)
+        tab = SftpTab(
+            host, self._pool, self._threadPool, self._settings.textEditor, self._editCopiesDir, prompts=self.sftpPrompts
+        )
         tab.authRequired.connect(lambda: self._onSftpAuthRequired(tab))
         index = self.tabs.addTab(tab, f"{host.name} (files)")
         self.tabs.setCurrentIndex(index)

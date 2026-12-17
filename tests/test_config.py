@@ -63,6 +63,7 @@ def test_app_paths_use_given_root(tmp_path: Path) -> None:
     assert paths.hostsFile == tmp_path / "cfg" / "hosts.toml"
     assert paths.firstRunMarker == tmp_path / "cfg" / "first_run_done"
     assert paths.logFile == tmp_path / "working" / "logs" / "ohmyssh.log"
+    assert paths.editCopiesDir == tmp_path / "working" / "edits"
 
 
 def test_app_paths_default_locations(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
