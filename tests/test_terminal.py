@@ -1,9 +1,11 @@
 """Tests for the terminal emulation session and keyboard encoding."""
 
 from ohmyssh.core.terminal import (
+    AUTO_SCROLL_MAX_LINES,
     CellPosition,
     Selection,
     TerminalSession,
+    autoScrollLines,
     encodeKey,
     selectedText,
     wordSpanAt,
@@ -168,6 +170,25 @@ def test_selected_text_trims_padding_and_joins_rows() -> None:
     assert selectedText(lines, Selection(CellPosition(0, 6), CellPosition(2, 2))) == "line\n   second\nthi"
     assert selectedText(lines, Selection(CellPosition(1, 0), CellPosition(2, 20))) == "   second\nthird"
     assert selectedText(lines, Selection(CellPosition(9, 0), CellPosition(9, 3))) == ""
+
+
+def test_auto_scroll_is_off_while_the_pointer_is_inside_the_view() -> None:
+    assert autoScrollLines(pointerY=0, viewHeight=100, cellHeight=10) == 0
+    assert autoScrollLines(pointerY=50, viewHeight=100, cellHeight=10) == 0
+    assert autoScrollLines(pointerY=99, viewHeight=100, cellHeight=10) == 0
+
+
+def test_auto_scroll_goes_back_above_the_top_and_forward_below_the_bottom() -> None:
+    assert autoScrollLines(pointerY=-1, viewHeight=100, cellHeight=10) == 1
+    assert autoScrollLines(pointerY=100, viewHeight=100, cellHeight=10) == -1
+
+
+def test_auto_scroll_speeds_up_with_distance_past_the_edge_up_to_a_limit() -> None:
+    assert autoScrollLines(pointerY=-10, viewHeight=100, cellHeight=10) == 2
+    assert autoScrollLines(pointerY=-35, viewHeight=100, cellHeight=10) == 4
+    assert autoScrollLines(pointerY=109, viewHeight=100, cellHeight=10) == -2
+    assert autoScrollLines(pointerY=-5000, viewHeight=100, cellHeight=10) == AUTO_SCROLL_MAX_LINES
+    assert autoScrollLines(pointerY=5000, viewHeight=100, cellHeight=10) == -AUTO_SCROLL_MAX_LINES
 
 
 def test_word_span_at_covers_the_run_under_the_column() -> None:

@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
 from pytestqt.qtbot import QtBot
 
 from ohmyssh.core.terminal import SCROLLBACK_LINES
-from ohmyssh.ui.terminalWidget import TerminalWidget
+from ohmyssh.ui.terminalWidget import AUTO_SCROLL_INTERVAL_MS, TerminalWidget
 from ohmyssh.ui.theme import PREFERRED_MONOSPACE, monospaceFamily
 
 
@@ -272,6 +272,53 @@ def test_turning_the_wheel_during_a_drag_extends_the_selection_past_one_screen(q
     qtbot.mouseMove(widget, pos=_cellCenter(widget, 0, 0))
     qtbot.mouseRelease(widget, Qt.MouseButton.LeftButton, pos=_cellCenter(widget, 0, 0))
     assert widget.selectedText().split("\n") == [f"line{i}" for i in range(9, 20)]
+
+
+def test_dragging_above_the_top_edge_scrolls_back_and_extends_the_selection(qtbot: QtBot) -> None:
+    widget = _shownTerminal(qtbot)
+    widget.feed(b"\r\n".join(f"line{i}".encode() for i in range(20)))
+    aboveTop = QPoint(0, -1)
+    qtbot.mousePress(widget, Qt.MouseButton.LeftButton, pos=_cellCenter(widget, 2, 5))
+    qtbot.mouseMove(widget, pos=aboveTop)
+    qtbot.waitUntil(lambda: widget.scrollOffset() == 15)
+    qtbot.mouseRelease(widget, Qt.MouseButton.LeftButton, pos=aboveTop)
+    assert widget.visibleLines()[0].startswith("line0")
+    assert widget.selectedText().split("\n") == [f"line{i}" for i in range(18)]
+
+
+def test_dragging_below_the_bottom_edge_scrolls_forward_and_extends_the_selection(qtbot: QtBot) -> None:
+    widget = _shownTerminal(qtbot)
+    widget.feed(b"\r\n".join(f"line{i}".encode() for i in range(20)))
+    _wheel(widget, 10)
+    assert widget.scrollOffset() == 15
+    belowBottom = QPoint(_cellCenter(widget, 0, 5).x(), widget.height())
+    qtbot.mousePress(widget, Qt.MouseButton.LeftButton, pos=_cellCenter(widget, 0, 0))
+    qtbot.mouseMove(widget, pos=belowBottom)
+    qtbot.waitUntil(lambda: widget.scrollOffset() == 0)
+    qtbot.mouseRelease(widget, Qt.MouseButton.LeftButton, pos=belowBottom)
+    assert widget.selectedText().split("\n") == [f"line{i}" for i in range(20)]
+
+
+def test_auto_scroll_stops_when_the_pointer_comes_back_inside_and_when_the_button_is_released(qtbot: QtBot) -> None:
+    widget = _shownTerminal(qtbot)
+    widget.feed(b"\r\n".join(f"line{i}".encode() for i in range(400)))
+    aboveTop = QPoint(0, -1)
+    qtbot.mousePress(widget, Qt.MouseButton.LeftButton, pos=_cellCenter(widget, 2, 5))
+    qtbot.mouseMove(widget, pos=aboveTop)
+    qtbot.waitUntil(lambda: widget.scrollOffset() > 0)
+
+    qtbot.mouseMove(widget, pos=_cellCenter(widget, 1, 0))
+    offsetInside = widget.scrollOffset()
+    qtbot.wait(AUTO_SCROLL_INTERVAL_MS * 4)
+    assert widget.scrollOffset() == offsetInside
+
+    qtbot.mouseMove(widget, pos=aboveTop)
+    qtbot.waitUntil(lambda: widget.scrollOffset() > offsetInside)
+    qtbot.mouseRelease(widget, Qt.MouseButton.LeftButton, pos=aboveTop)
+    offsetReleased = widget.scrollOffset()
+    qtbot.wait(AUTO_SCROLL_INTERVAL_MS * 4)
+    assert widget.scrollOffset() == offsetReleased
+    assert offsetReleased < 385, "the scrollback ran out, so nothing was left for a stray tick to scroll"
 
 
 def test_buffer_lines_can_return_a_range_that_spans_history_and_screen(qtbot: QtBot) -> None:

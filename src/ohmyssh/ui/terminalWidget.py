@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QContextMenuEvent,
@@ -32,6 +32,7 @@ from ohmyssh.core.terminal import (
     CellPosition,
     Selection,
     TerminalSession,
+    autoScrollLines,
     encodeKey,
     selectedText,
     wordSpanAt,
@@ -41,6 +42,7 @@ from ohmyssh.ui.theme import monospaceFamily
 DEFAULT_COLS = 80
 DEFAULT_ROWS = 24
 WHEEL_LINES_PER_STEP = 3
+AUTO_SCROLL_INTERVAL_MS = 50
 
 DEFAULT_FOREGROUND = QColor("#d4d4d4")
 DEFAULT_BACKGROUND = QColor("#1e1e1e")
@@ -106,6 +108,10 @@ class TerminalWidget(QWidget):
         self._anchor = CellPosition(0, 0)
         self._dragging = False
         self._dragMoved = False
+        self._dragPoint = QPoint(0, 0)
+        self._autoScrollTimer = QTimer(self)
+        self._autoScrollTimer.setInterval(AUTO_SCROLL_INTERVAL_MS)
+        self._autoScrollTimer.timeout.connect(self._autoScrollTick)
         self._clickCount = 0
         self._lastClickTime = 0.0
         self._lastClickCell = CellPosition(-1, -1)
@@ -260,19 +266,41 @@ class TerminalWidget(QWidget):
         if end > start:
             self._setSelection(Selection(CellPosition(row, start), CellPosition(row, end - 1)))
 
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        if not self._dragging:
-            super().mouseMoveEvent(event)
-            return
-        row, col = self.cellAtPoint(event.position().toPoint())
+    def _selectToDragPoint(self) -> None:
+        """Stretch the selection from the anchor to the cell under the drag's pointer."""
+        row, col = self.cellAtPoint(self._dragPoint)
         focus = CellPosition(row, col)
         if focus != self._anchor:
             self._dragMoved = True
         self._setSelection(Selection(self._anchor, focus))
 
+    def _autoScrollLines(self) -> int:
+        """Lines to scroll per tick for where the drag's pointer is; zero while it is inside."""
+        return autoScrollLines(self._dragPoint.y(), self.height(), self._cellHeight)
+
+    def _autoScrollTick(self) -> None:
+        """Scroll toward the edge the drag is held past and take the selection along."""
+        offsetBefore = self._scrollOffset
+        self._scrollBy(self._autoScrollLines())
+        if self._scrollOffset != offsetBefore:
+            self._selectToDragPoint()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if not self._dragging:
+            super().mouseMoveEvent(event)
+            return
+        self._dragPoint = event.position().toPoint()
+        self._selectToDragPoint()
+        # A pointer held still past the edge sends no more move events, so a timer keeps scrolling.
+        if self._autoScrollLines() == 0:
+            self._autoScrollTimer.stop()
+        elif not self._autoScrollTimer.isActive():
+            self._autoScrollTimer.start()
+
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton and self._dragging:
             self._dragging = False
+            self._autoScrollTimer.stop()
             if not self._dragMoved:
                 self._setSelection(None)
             return
@@ -293,13 +321,16 @@ class TerminalWidget(QWidget):
             self._scrollOffset = 0
             self.sizeChanged.emit(cols, rows)
 
+    def _scrollBy(self, lines: int) -> None:
+        """Move the view ``lines`` further back into history (negative: toward the live screen)."""
+        historyLength = self.session.scrollbackLength()
+        self._scrollOffset = max(0, min(historyLength, self._scrollOffset + lines))
+        self.update()
+
     def wheelEvent(self, event: QWheelEvent) -> None:
         steps = event.angleDelta().y() / 120.0
-        historyLength = self.session.scrollbackLength()
-        wanted = self._scrollOffset + round(steps * WHEEL_LINES_PER_STEP)
-        self._scrollOffset = max(0, min(historyLength, wanted))
+        self._scrollBy(round(steps * WHEEL_LINES_PER_STEP))
         event.accept()
-        self.update()
 
     def _isPaste(self, event: QKeyEvent) -> bool:
         modifiers = event.modifiers()

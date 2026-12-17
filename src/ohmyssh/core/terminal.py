@@ -14,6 +14,7 @@ import pyte
 from pyte.screens import Char
 
 SCROLLBACK_LINES = 2000
+AUTO_SCROLL_MAX_LINES = 10
 
 # Modifier bits for CSI sequences such as ESC [ 1 ; 5 A (Ctrl+Up).
 _SHIFT_BIT = 1
@@ -224,6 +225,23 @@ def selectedText(lines: list[str], selection: Selection) -> str:
         if span is not None:
             parts.append(line[span[0] : span[1]].rstrip())
     return "\n".join(parts)
+
+
+def autoScrollLines(pointerY: int, viewHeight: int, cellHeight: int) -> int:
+    """How many lines to scroll per tick while a selection drag is held at ``pointerY``.
+
+    Positive scrolls back into history (pointer above the view), negative
+    scrolls toward the live screen (pointer below it), and zero means the
+    pointer is inside. Each cell height past the edge adds a line, up to
+    ``AUTO_SCROLL_MAX_LINES``, so pulling farther away scrolls faster.
+    """
+    if pointerY < 0:
+        direction, distance = 1, -pointerY
+    elif pointerY >= viewHeight:
+        direction, distance = -1, pointerY - viewHeight + 1
+    else:
+        return 0
+    return direction * min(AUTO_SCROLL_MAX_LINES, 1 + distance // cellHeight)
 
 
 def wordSpanAt(line: str, col: int) -> tuple[int, int]:
