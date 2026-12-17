@@ -231,6 +231,33 @@ def test_fetch_for_editing_refuses_folders_missing_files_and_files_too_large_to_
     assert not (tmp_path / "copies").exists()
 
 
+def test_fetch_for_editing_copies_nothing_from_a_folder_the_server_first_called_a_file(
+    qtbot: QtBot, sftpServer: TestSshServer, bridge: SftpBridge, tmp_path: Path
+) -> None:
+    """The server answers every question about a path, so it can call a folder a file once and list it after."""
+    root = _root(sftpServer)
+    (root / "trap").mkdir()
+    (root / "trap" / "inside.txt").write_bytes(b"inside")
+    (root / "escaped.txt").write_bytes(b"planted")
+    sftpServer.sftpPlantedNames["/trap"] = ["../escaped.txt"]
+    sftpServer.sftpFoldersFirstSeenAsFiles.add("/trap")
+    with qtbot.waitSignal(bridge.connected, timeout=WAIT_MS):
+        bridge.start()
+    fetched: list[str] = []
+    bridge.editCopyFetched.connect(lambda remote, _local: fetched.append(remote))
+    copyFolder = tmp_path / "copies" / "one"
+    copyFolder.mkdir(parents=True)
+    with qtbot.waitSignal(bridge.transferFinished, timeout=WAIT_MS) as finished:
+        bridge.fetchForEditing("/trap", copyFolder / "trap")
+    assert finished.args is not None
+    result = finished.args[1]
+    assert result.filesDone == 0
+    assert len(result.skipped) == 1 and "/trap" in result.skipped[0]
+    assert fetched == []
+    assert list(copyFolder.iterdir()) == []
+    assert list((tmp_path / "copies").iterdir()) == [copyFolder]
+
+
 def test_save_edit_writes_the_copy_back_and_a_second_save_is_not_a_conflict(
     qtbot: QtBot, sftpServer: TestSshServer, bridge: SftpBridge, tmp_path: Path
 ) -> None:

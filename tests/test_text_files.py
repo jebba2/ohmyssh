@@ -62,9 +62,32 @@ def test_default_editor_is_the_default_text_editor_on_macos(tmp_path: Path) -> N
     assert editorCommand("", path, platform="darwin") == ["/usr/bin/open", "-t", str(path)]
 
 
-def test_default_editor_is_xdg_open_on_linux(tmp_path: Path) -> None:
+def _installedProgram(folder: Path, name: str) -> Path:
+    """Put a program called ``name`` in ``folder``, in the form this system finds by its bare name."""
+    folder.mkdir(exist_ok=True)
+    program = folder / (f"{name}.exe" if os.name == "nt" else name)
+    program.write_bytes(b"")
+    program.chmod(0o755)
+    return program
+
+
+def test_default_editor_on_linux_is_the_first_known_text_editor_that_is_installed(tmp_path: Path) -> None:
     path = tmp_path / "a.txt"
-    assert editorCommand("", path, platform="linux") == ["xdg-open", str(path)]
+    binDir = tmp_path / "bin"
+    # Installed one at a time, each earlier in the order of preference than the one before.
+    for name in ("pluma", "gedit"):
+        program = _installedProgram(binDir, name)
+        command = editorCommand("", path, platform="linux", environment={"PATH": str(binDir)})
+        assert Path(command[0]) == program
+        assert command[1:] == [str(path)]
+
+
+def test_default_editor_on_linux_is_never_the_opener_that_goes_by_file_type(tmp_path: Path) -> None:
+    """xdg-open picks a program by the file's type, and on some desktops that runs a .desktop file from a server."""
+    binDir = tmp_path / "bin"
+    _installedProgram(binDir, "xdg-open")
+    with pytest.raises(EditorError, match="No text editor was found.*text_editor"):
+        editorCommand("", tmp_path / "a.desktop", platform="linux", environment={"PATH": str(binDir)})
 
 
 def test_a_named_editor_is_resolved_to_its_full_path(tmp_path: Path) -> None:

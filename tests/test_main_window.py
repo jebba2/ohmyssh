@@ -1084,6 +1084,48 @@ def test_drag_and_drop_between_the_panes_transfers_files(
     assert not (localDir / "work" / "notes.txt").exists()
 
 
+def test_remote_names_that_would_land_outside_the_local_folder_are_not_downloaded(
+    qtbot: QtBot, sftpServer: TestSshServer, clientKeyFile: Path, store: HostStore, tmp_path: Path,
+    windows: list[MainWindow],
+) -> None:
+    """The names in the remote pane come from the server, which can report any name it likes."""
+    root = _sftpRoot(sftpServer)
+    (root / "escaped.txt").write_bytes(b"planted")
+    sftpServer.sftpPlantedNames["/"] = ["../escaped.txt", "sub/.."]
+    localDir = tmp_path / "local" / "inner"
+    localDir.mkdir(parents=True)
+    host = hostFor(sftpServer, identityFile=clientKeyFile)
+    store.add(host)
+    window = _window(qtbot, store, tmp_path)
+    windows.append(window)
+    window.show()
+    tab = _openSftpTab(qtbot, window, host, localDir)
+    replaceQuestions: list[list[str]] = []
+    window.sftpPrompts.replace = lambda names: (replaceQuestions.append(names), False)[1]
+
+    # Dropped on the local pane, "sub/.." would be copied over the folder above the one on show.
+    _selectNamed(tab.remotePane, "sub/..")
+    remoteMime = tab.remotePane.dragMimeData()
+    assert remoteMime is not None
+    _dropOn(tab.localPane, remoteMime, None)
+    assert tab.statusLabel.text() == "Not downloaded: /sub/.. does not have a safe file name"
+    assert not tab.statusLabel.isHidden()
+    qtbot.wait(300)
+    assert tab.transferStrip.isHidden()
+
+    # The Download button takes the safe name and refuses the other.
+    tab.remotePane.table.clearSelection()
+    _selectNamed(tab.remotePane, "../escaped.txt")
+    _selectNamed(tab.remotePane, "escaped.txt")
+    qtbot.mouseClick(tab.downloadButton, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: "escaped.txt" in tab.localPane.names(), timeout=WAIT_MS)
+    qtbot.waitUntil(lambda: tab.transferStrip.isHidden(), timeout=WAIT_MS)
+    assert tab.statusLabel.text() == "Not downloaded: /../escaped.txt does not have a safe file name"
+    assert (localDir / "escaped.txt").read_bytes() == b"planted"
+    assert list((tmp_path / "local").iterdir()) == [localDir]
+    assert replaceQuestions == []
+
+
 def test_dropping_explorer_files_uploads_them_and_refuses_roots_and_duplicates(
     qtbot: QtBot, sftpServer: TestSshServer, clientKeyFile: Path, store: HostStore, tmp_path: Path,
     windows: list[MainWindow],
@@ -1278,6 +1320,7 @@ def _openedFile(qtbot: QtBot, marker: Path) -> Path:
 
 def _doubleClickRow(qtbot: QtBot, pane: FilePane, name: str) -> None:
     item = pane.table.item(pane.names().index(name), 0)
+    assert item is not None
     center = pane.table.visualItemRect(item).center()
     qtbot.mouseClick(pane.table.viewport(), Qt.MouseButton.LeftButton, pos=center)
     qtbot.mouseDClick(pane.table.viewport(), Qt.MouseButton.LeftButton, pos=center)

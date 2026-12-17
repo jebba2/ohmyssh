@@ -15,6 +15,7 @@ from ohmyssh.core.sftp import (
     SftpSession,
     TransferCancelled,
     TransferProgress,
+    isPlainFileName,
     listLocalDir,
     localRoots,
     removeLocal,
@@ -332,6 +333,107 @@ def test_transfers_preserve_permission_bits(
     assert (tmp_path / "back.sh").stat().st_mode & 0o777 == 0o750
 
 
+@pytest.mark.skipif(os.name != "nt", reason="only Windows reports modes that say nothing about who may use a file")
+def test_upload_from_windows_leaves_permissions_to_the_server(
+    sftpServer: TestSshServer, session: SftpSession, tmp_path: Path
+) -> None:
+    """Windows calls every file 666 and every folder 777; copying that across would open them to everyone on the host."""
+    source = tmp_path / "site"
+    source.mkdir()
+    (source / "index.html").write_bytes(b"<p>hi</p>")
+    result = session.upload(source, "/site", _ignoreProgress, _never())
+    assert result.filesDone == 1
+    assert (_root(sftpServer) / "site" / "index.html").read_bytes() == b"<p>hi</p>"
+    assert sftpServer.sftpModeChanges == []
+
+
+def test_a_transfer_that_never_starts_writing_leaves_the_file_already_at_the_destination(
+    sftpServer: TestSshServer, session: SftpSession, tmp_path: Path
+) -> None:
+    """Clearing up a half-written file must not remove a file the transfer never touched."""
+    sftpServer.sftpRefusedNames.add("secret.txt")
+    remote = _root(sftpServer) / "secret.txt"
+    remote.write_bytes(b"the copy on the server")
+    local = tmp_path / "secret.txt"
+    local.write_bytes(b"the copy on this computer")
+
+    result = session.upload(local, "/secret.txt", _ignoreProgress, _never())
+    assert result.filesDone == 0 and "secret.txt" in result.skipped[0]
+    assert remote.read_bytes() == b"the copy on the server"
+
+    result = session.download("/secret.txt", local, _ignoreProgress, _never())
+    assert result.filesDone == 0 and "secret.txt" in result.skipped[0]
+    assert local.read_bytes() == b"the copy on this computer"
+
+
+# Names chosen by the server
+
+
+@pytest.mark.parametrize("name", ["notes.txt", ".bashrc", "my file (2).txt", "...", "über.txt"])
+def test_ordinary_names_are_plain_file_names(name: str) -> None:
+    assert isPlainFileName(name, windows=False)
+    assert isPlainFileName(name, windows=True)
+
+
+@pytest.mark.parametrize("name", ["", ".", "..", "../escaped.txt", "sub/inner.txt", "/etc/passwd", "a\x00b"])
+def test_names_that_lead_out_of_their_folder_are_not_plain_file_names(name: str) -> None:
+    assert not isPlainFileName(name, windows=False)
+    assert not isPlainFileName(name, windows=True)
+
+
+@pytest.mark.parametrize("name", ["..\\escaped.txt", "sub\\inner.txt", "C:\\Windows\\win.ini", "C:win.ini", "notes.txt:hidden"])
+def test_backslashes_and_colons_are_plain_everywhere_but_windows(name: str) -> None:
+    """On Windows a backslash separates folders and a colon names a drive or a hidden stream of a file."""
+    assert isPlainFileName(name, windows=False)
+    assert not isPlainFileName(name, windows=True)
+
+
+def test_download_skips_a_listed_name_that_would_land_outside_the_destination(
+    sftpServer: TestSshServer, session: SftpSession, tmp_path: Path
+) -> None:
+    """A folder listing comes from the server, which can report any name it likes for a file."""
+    root = _root(sftpServer)
+    (root / "tree").mkdir()
+    (root / "tree" / "one.txt").write_bytes(b"1")
+    (root / "escaped.txt").write_bytes(b"planted")
+    sftpServer.sftpPlantedNames["/tree"] = ["../escaped.txt"]
+    target = tmp_path / "local" / "tree"
+    result = session.download("/tree", target, _ignoreProgress, _never())
+    assert (target / "one.txt").read_bytes() == b"1"
+    assert not (tmp_path / "local" / "escaped.txt").exists()
+    assert result.filesDone == 1
+    assert len(result.skipped) == 1 and "../escaped.txt" in result.skipped[0]
+
+
+def test_fetch_file_copies_one_file_without_its_permissions(
+    sftpServer: TestSshServer, session: SftpSession, tmp_path: Path
+) -> None:
+    remote = _root(sftpServer) / "run.sh"
+    remote.write_bytes(b"#!/bin/sh\n")
+    remote.chmod(0o777)
+    plain = tmp_path / "plain.txt"
+    plain.write_bytes(b"made here")
+    local = tmp_path / "copy.sh"
+    reports: list[TransferProgress] = []
+    result = session.fetchFile("/run.sh", local, 10, reports.append, _never())
+    assert local.read_bytes() == b"#!/bin/sh\n"
+    assert (result.filesDone, result.bytesDone, result.skipped) == (1, 10, [])
+    assert reports[-1].bytesDone == 10
+    assert local.stat().st_mode == plain.stat().st_mode
+
+
+def test_fetch_file_of_a_folder_copies_nothing(sftpServer: TestSshServer, session: SftpSession, tmp_path: Path) -> None:
+    """Unlike a download, a fetch never lists a folder, so nothing inside one can be copied."""
+    root = _root(sftpServer)
+    (root / "tree").mkdir()
+    (root / "tree" / "one.txt").write_bytes(b"1")
+    local = tmp_path / "copies" / "tree"
+    result = session.fetchFile("/tree", local, 16, _ignoreProgress, _never())
+    assert result.filesDone == 0
+    assert len(result.skipped) == 1 and "/tree" in result.skipped[0]
+    assert list(local.parent.iterdir()) == []
+
+
 # Saving an edited copy
 
 
@@ -358,9 +460,6 @@ def test_save_over_replaces_the_contents_and_leaves_the_permissions_alone(
     assert (result.filesDone, result.bytesDone, result.skipped) == (1, 3, [])
     assert reports[-1].bytesDone == 3
     assert sftpServer.sftpModeChanges == []
-
-    session.upload(local, "/uploaded", _ignoreProgress, _never())
-    assert [path for path, _ in sftpServer.sftpModeChanges] == ["/uploaded"]
 
 
 def test_save_over_that_the_server_refuses_leaves_the_remote_file_as_it_was(

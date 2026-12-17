@@ -179,6 +179,9 @@ Keep this file current with the features and commands that exist. Tick the boxes
 - [ ] Opening a remote folder while a transfer runs shows "Loading..." then the folder
 - [ ] Transferring a file with a very long name keeps the progress bar and Cancel button at full size; the name is shortened in the middle with an ellipsis and the full text shows in a tooltip
 - [ ] A transfer that skips an item (for example a symlink in a folder) finishes and shows "skipped 1 item(s)" with the reason above the panes
+- [ ] Uploading over a remote file you may not write shows "skipped 1 item(s)" and the remote file is still there, unchanged; downloading a remote file you may not read over a local file leaves the local file unchanged
+- [ ] From Windows, an uploaded file and folder get the host's default permissions (`ls -l` shows what `umask` gives, not `rw-rw-rw-` or `rwxrwxrwx`); from macOS or Linux, an uploaded `chmod 750` file is `rwxr-x---` on the host
+- [ ] Against a server that lists a file named `../x` (a test server, since a normal host cannot hold such a name), selecting it and pressing Download, or dragging it to the local pane, shows "Not downloaded: ... does not have a safe file name" and writes nothing; downloading the folder that holds it skips it with "not a safe file name"
 - [ ] Closing the tab mid-transfer stops the transfer
 - [ ] New folder asks for a name and the folder appears on the right; a blank or cancelled name does nothing
 - [ ] Rename is enabled only with exactly one remote item selected; it asks with the current name prefilled and the listing shows the new name
@@ -194,7 +197,9 @@ Keep this file current with the features and commands that exist. Tick the boxes
 - [ ] Holding Shift while dragging from Explorer (a move) still uploads and still leaves the original in place
 - [ ] Dropping a drive (`C:\`) or two files named alike from Explorer shows "Not uploaded: ..." naming them, and the rest upload
 - [ ] A drag that would replace existing items asks "Replace N item(s)?" first
-- [ ] Double-clicking a local text file opens it in Notepad (Windows), the default text editor (macOS), or the `xdg-open` handler (Linux)
+- [ ] Double-clicking a local text file opens it in Notepad (Windows), the default text editor (macOS), or the desktop's text editor such as GNOME Text Editor, Kate, or Mousepad (Linux)
+- [ ] On Linux with none of the known editors installed and `text_editor` empty, double-clicking a text file shows "Could not open ...: No text editor was found; set text_editor in config.toml to the one you use"
+- [ ] On Linux, double-clicking a remote file named `something.desktop` opens it as text in the editor and runs nothing
 - [ ] Double-clicking a remote text file shows "Opening ..." in the strip, then opens a copy from `working/edits/<random>/` in the editor; the copy has the remote file's name
 - [ ] Saving in the editor shows "Saved <name> to <host>" above the panes within a couple of seconds, and `cat` on the host shows the new contents; `ls -l` shows the same permissions as before
 - [ ] Double-clicking the same remote file again opens the existing copy, with your edits, and makes no second folder under `working/edits`

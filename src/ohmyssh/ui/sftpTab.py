@@ -24,7 +24,15 @@ from PySide6.QtWidgets import (
 
 from ohmyssh.core.connections import ConnectionPool
 from ohmyssh.core.hosts import Host
-from ohmyssh.core.sftp import FileEntry, TransferProgress, TransferResult, localRoots, removeLocal, renameLocal
+from ohmyssh.core.sftp import (
+    FileEntry,
+    TransferProgress,
+    TransferResult,
+    isPlainFileName,
+    localRoots,
+    removeLocal,
+    renameLocal,
+)
 from ohmyssh.core.textFiles import EditorError, editorCommand, looksLikeText
 from ohmyssh.ui.elidedLabel import ElidedLabel
 from ohmyssh.ui.filePane import FilePane, acceptAsCopy, formatSize
@@ -470,9 +478,19 @@ class SftpTab(QWidget):
 
     def downloadSelected(self) -> None:
         """Copy the selected remote items into the local folder on show."""
-        localDir = self.localPane.currentPath()
-        pairs = [(entry.path, Path(localDir) / entry.name) for entry in self.remotePane.selectedEntries()]
-        self._startDownloads(pairs)
+        named = [(entry.path, entry.name) for entry in self.remotePane.selectedEntries()]
+        self._downloadInto(self.localPane.currentPath(), named)
+
+    def _downloadInto(self, localDir: str, named: list[tuple[str, str]]) -> None:
+        """Download remote paths into a local folder, each under the name paired with it.
+
+        The names come from the server, so one that would land anywhere but
+        directly inside the folder is refused.
+        """
+        refused = [f"{remote} does not have a safe file name" for remote, name in named if not isPlainFileName(name)]
+        self._startDownloads([(remote, Path(localDir) / name) for remote, name in named if isPlainFileName(name)])
+        if refused:
+            self.showStatus("Not downloaded: " + "; ".join(refused))
 
     def _startUploads(self, pairs: list[tuple[Path, str]]) -> None:
         """Check the remote destinations, ask once if any exist, then queue the uploads."""
@@ -515,7 +533,7 @@ class SftpTab(QWidget):
     def _onEntriesDroppedOnLocal(self, token: str, paths: list[str], targetDir: str) -> None:
         if token != self.remotePane.dragToken:
             return
-        self._startDownloads([(path, Path(targetDir) / posixpath.basename(path)) for path in paths])
+        self._downloadInto(targetDir, [(path, posixpath.basename(path)) for path in paths])
 
     def _onFilesDroppedOnRemote(self, paths: list[str], targetDir: str) -> None:
         """Upload files dropped from the OS, refusing drive roots, missing paths, and duplicate names."""

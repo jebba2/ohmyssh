@@ -249,6 +249,10 @@ class TestSshServer:
         self.sftpRefusedNames: set[str] = set()
         # Every permission change a client asked for over SFTP, as (remote path, mode).
         self.sftpModeChanges: list[tuple[str, int | None]] = []
+        # What a hostile server could do: extra file names that a listing of a remote folder
+        # reports, and folders whose first stat claims to be a small regular file.
+        self.sftpPlantedNames: dict[str, list[str]] = {}
+        self.sftpFoldersFirstSeenAsFiles: set[str] = set()
         self.authAttempts: list[tuple[str, str]] = []
         self.commands: list[str] = []
         self.ptyRequests: list[tuple[str, int, int]] = []
@@ -314,6 +318,7 @@ class TestSshServer:
                 transport.set_subsystem_handler(
                     "sftp", paramiko.SFTPServer, DirectorySftpServer,
                     root=self.sftpRoot, refusedNames=self.sftpRefusedNames, modeChanges=self.sftpModeChanges,
+                    plantedNames=self.sftpPlantedNames, foldersFirstSeenAsFiles=self.sftpFoldersFirstSeenAsFiles,
                 )
             handler = _Handler(self)
             handler.transport = transport

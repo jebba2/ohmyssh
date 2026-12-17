@@ -176,7 +176,9 @@ class SftpBridge(QObject):
             if entry.size > MAX_REMOTE_EDIT_BYTES:
                 megabytes = MAX_REMOTE_EDIT_BYTES // (1024 * 1024)
                 raise SftpError(f"{remote} is too large to open in an editor (over {megabytes} MB); download it instead")
-            result = session.download(remote, local, onProgress, self._cancel)
+            # A plain download would ask the server again what the path is, and copy a whole
+            # folder if the answer had changed.
+            result = session.fetchFile(remote, local, entry.size, onProgress, self._cancel)
             if result.filesDone == 1:
                 self._editBaselines[remote] = _fileState(entry)
                 self.editCopyFetched.emit(remote, str(local))

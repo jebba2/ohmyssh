@@ -129,6 +129,28 @@ def removeLocal(path: Path) -> None:
         path.unlink()
 
 
+def isPlainFileName(name: str, windows: bool = os.name == "nt") -> bool:
+    """True when ``name`` joined to a local folder names something directly inside that folder.
+
+    A remote name is chosen by the server, so one that holds a path separator
+    or is ``..`` could otherwise put a download anywhere on this computer. On
+    Windows a backslash separates folders too, and a colon names a drive or a
+    hidden stream of a file.
+    """
+    if name in ("", ".", "..") or "/" in name or "\x00" in name:
+        return False
+    return not (windows and ("\\" in name or ":" in name))
+
+
+def _permissionsToSend(mode: int) -> int | None:
+    """The permission bits of a local file worth giving its remote copy, or None to leave them to the server.
+
+    Windows reports every file as 666 and every folder as 777 whoever may use
+    them, and copying that across would open them to everyone on the host.
+    """
+    return None if os.name == "nt" else stat.S_IMODE(mode)
+
+
 def localRoots() -> list[str]:
     """The top-level places a local pane can start from: drives on Windows, ``/`` elsewhere."""
     if os.name == "nt":
@@ -288,15 +310,29 @@ class SftpSession:
         local.parent.mkdir(parents=True, exist_ok=True)
         return self._run(items, skipped, onProgress, cancel, self._downloadFile, self._ensureLocalDir, self._removeLocal)
 
+    def fetchFile(
+        self, remote: str, local: Path, size: int, onProgress: ProgressCallback, cancel: threading.Event
+    ) -> TransferResult:
+        """Copy the one remote file ``remote``, of ``size`` bytes, to the local path ``local``.
+
+        Unlike ``download``, the server is not asked what ``remote`` is and no
+        folder is ever listed, so a path that turns out to be a folder is
+        skipped instead of copied with everything in it. The copy does not
+        take on the remote file's permissions.
+        """
+        item = _Item(posixpath.basename(remote), remote, str(local), False, size, None)
+        local.parent.mkdir(parents=True, exist_ok=True)
+        return self._run([item], [], onProgress, cancel, self._downloadFile, self._ensureLocalDir, self._removeLocal)
+
     def _planLocal(self, local: Path, remote: str, skipped: list[str]) -> list[_Item]:
         """Everything under ``local`` in creation order, folders before their contents."""
         info = local.lstat()
         if stat.S_ISREG(info.st_mode):
-            return [_Item(local.name, str(local), remote, False, info.st_size, stat.S_IMODE(info.st_mode))]
+            return [_Item(local.name, str(local), remote, False, info.st_size, _permissionsToSend(info.st_mode))]
         if not stat.S_ISDIR(info.st_mode):
             skipped.append(f"{local}: not a regular file or folder")
             return []
-        items = [_Item(local.name, str(local), remote, True, 0, stat.S_IMODE(info.st_mode))]
+        items = [_Item(local.name, str(local), remote, True, 0, _permissionsToSend(info.st_mode))]
         for child in sorted(local.iterdir(), key=lambda p: p.name.lower()):
             try:
                 childInfo = child.lstat()
@@ -332,7 +368,9 @@ class SftpSession:
         for child in sorted(children, key=lambda attr: attr.filename.lower()):
             childPath = posixpath.join(remote, child.filename)
             childMode = child.st_mode or 0
-            if stat.S_ISLNK(childMode):
+            if not isPlainFileName(child.filename):
+                skipped.append(f"{childPath}: not a safe file name")
+            elif stat.S_ISLNK(childMode):
                 skipped.append(f"{childPath}: symlinks are skipped")
             elif stat.S_ISDIR(childMode) or stat.S_ISREG(childMode):
                 items.extend(self._planRemote(childPath, child, local / child.filename, skipped))
@@ -346,10 +384,15 @@ class SftpSession:
         skipped: list[str],
         onProgress: ProgressCallback,
         cancel: threading.Event,
-        copyFile: Callable[[_Item, Callable[[int], None], threading.Event], None],
+        copyFile: Callable[[_Item, Callable[[int], None], threading.Event, Callable[[], None]], None],
         ensureDir: Callable[[_Item], None],
         removePartial: Callable[[_Item], None],
     ) -> TransferResult:
+        """Create every item in order, reporting progress, and return what was done and what was skipped.
+
+        ``copyFile`` gets an item, a callback for the bytes copied so far, the
+        cancel event, and a callback to call once the destination is open.
+        """
         files = [item for item in items if not item.isDir]
         bytesTotal = sum(item.size for item in files)
         result = TransferResult(skipped=skipped)
@@ -366,13 +409,17 @@ class SftpSession:
                 except OSError as error:
                     skipped.append(f"{item.destination}: {error}")
                 continue
+            destinationOpened = threading.Event()
             try:
-                copyFile(item, lambda done: report(item.name, result.bytesDone + done), cancel)
+                copyFile(item, lambda done: report(item.name, result.bytesDone + done), cancel, destinationOpened.set)
             except TransferCancelled:
                 removePartial(item)
                 raise
             except OSError as error:
-                removePartial(item)
+                # A copy that never opened its destination left no partial file there,
+                # and whatever is at that path is a file from before the transfer.
+                if destinationOpened.is_set():
+                    removePartial(item)
                 skipped.append(f"{item.source}: {error}")
                 continue
             result.filesDone += 1
@@ -393,8 +440,11 @@ class SftpSession:
         if existing.st_mode is None or not stat.S_ISDIR(existing.st_mode):
             raise OSError(f"{item.destination} exists and is not a folder")
 
-    def _uploadFile(self, item: _Item, onBytes: Callable[[int], None], cancel: threading.Event) -> None:
+    def _uploadFile(
+        self, item: _Item, onBytes: Callable[[int], None], cancel: threading.Event, onDestinationOpened: Callable[[], None]
+    ) -> None:
         with open(item.source, "rb") as source, self._transfer.open(item.destination, "wb") as destination:
+            onDestinationOpened()
             destination.set_pipelined(True)
             done = 0
             while True:
@@ -422,8 +472,11 @@ class SftpSession:
         if item.permissions is not None and os.name != "nt":
             _removeQuietly(lambda: os.chmod(path, item.permissions or 0))
 
-    def _downloadFile(self, item: _Item, onBytes: Callable[[int], None], cancel: threading.Event) -> None:
+    def _downloadFile(
+        self, item: _Item, onBytes: Callable[[int], None], cancel: threading.Event, onDestinationOpened: Callable[[], None]
+    ) -> None:
         with self._transfer.open(item.source, "rb") as source, open(item.destination, "wb") as destination:
+            onDestinationOpened()
             source.prefetch(item.size)
             done = 0
             while True:

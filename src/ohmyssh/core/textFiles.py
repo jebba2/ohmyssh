@@ -6,7 +6,9 @@ the editor is left to the caller.
 
 The editor is the platform's own unless ``text_editor`` in ``config.toml``
 names another. A file is never handed to whatever its extension is associated
-with, because for a script fetched from a server that would run it.
+with, because for a script fetched from a server that would run it. That rules
+out ``xdg-open`` on Linux, where there is no single editor every desktop has,
+so the first installed one from a list of the common desktops' editors is used.
 """
 
 from __future__ import annotations
@@ -31,6 +33,18 @@ _WINDOWS_DEVICE_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"} | {f"COM{n}" for n in range(1, 10)} | {f"LPT{n}" for n in range(1, 10)}
 )
 _PLAIN_NAME_PUNCTUATION = " ._-"
+# The graphical text editors of the common Linux desktops, in the order they are looked for.
+_LINUX_TEXT_EDITORS = (
+    "gnome-text-editor",
+    "gedit",
+    "kate",
+    "kwrite",
+    "mousepad",
+    "xed",
+    "pluma",
+    "featherpad",
+    "leafpad",
+)
 
 
 class EditorError(Exception):
@@ -48,13 +62,17 @@ def looksLikeText(path: Path) -> bool:
 
 
 def _platformEditor(platform: str, environment: Mapping[str, str]) -> list[str]:
-    """The command for the text editor every installation of the platform has."""
+    """The command for the platform's own text editor. Raises EditorError when Linux has none of the known ones."""
     if platform == "win32":
         # The full path, so a notepad.exe planted in the current folder or on PATH never runs.
         return [str(Path(environment["SystemRoot"]) / "System32" / "notepad.exe")]
     if platform == "darwin":
         return ["/usr/bin/open", "-t"]
-    return ["xdg-open"]
+    for editor in _LINUX_TEXT_EDITORS:
+        program = shutil.which(editor, path=environment.get("PATH"))
+        if program is not None:
+            return [program]
+    raise EditorError("No text editor was found; set text_editor in config.toml to the one you use")
 
 
 def _refuseBatchFile(program: str) -> None:
@@ -75,7 +93,7 @@ def editorCommand(
 
     ``editor`` is the ``text_editor`` setting: empty for the platform's own
     editor, otherwise a program name or path, or on macOS an ``.app`` bundle.
-    Raises EditorError when the named editor is missing or is a batch file.
+    Raises EditorError when no editor is found or the named one is a batch file.
     """
     environment = os.environ if environment is None else environment
     if not editor:

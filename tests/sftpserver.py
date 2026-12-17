@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import posixpath
+import stat
 from pathlib import Path
 from typing import BinaryIO
 
@@ -53,6 +54,11 @@ class DirectorySftpServer(SFTPServerInterface):
 
     Each permission change a client asks for is appended to ``modeChanges``
     as (remote path, mode), so tests can see it on systems where modes do little.
+
+    Two options make the server behave as a hostile one could. A listing of a
+    folder in ``plantedNames`` also reports those names as regular files,
+    whatever characters they hold. A folder in ``foldersFirstSeenAsFiles``
+    answers its first stat as a small regular file and is removed from the set.
     """
 
     def __init__(
@@ -61,11 +67,24 @@ class DirectorySftpServer(SFTPServerInterface):
         root: Path,
         refusedNames: set[str],
         modeChanges: list[tuple[str, int | None]],
+        plantedNames: dict[str, list[str]],
+        foldersFirstSeenAsFiles: set[str],
     ) -> None:
         super().__init__(server)
         self._root = root
         self._refusedNames = refusedNames
         self._modeChanges = modeChanges
+        self._plantedNames = plantedNames
+        self._foldersFirstSeenAsFiles = foldersFirstSeenAsFiles
+
+    @staticmethod
+    def _smallRegularFile(name: str) -> SFTPAttributes:
+        attributes = SFTPAttributes()
+        attributes.filename = name
+        attributes.st_mode = stat.S_IFREG | 0o644
+        attributes.st_size = 16
+        attributes.st_mtime = 0
+        return attributes
 
     def canonicalize(self, path: str) -> str:
         return posixpath.normpath(posixpath.join("/", path))
@@ -84,11 +103,16 @@ class DirectorySftpServer(SFTPServerInterface):
                 attributes = SFTPAttributes.from_stat(os.lstat(child))
                 attributes.filename = child.name
                 entries.append(attributes)
+            entries.extend(self._smallRegularFile(name) for name in self._plantedNames.get(self.canonicalize(path), []))
             return entries
         except OSError as error:
             return _statusFor(error)
 
     def stat(self, path: str) -> SFTPAttributes | int:
+        canonical = self.canonicalize(path)
+        if canonical in self._foldersFirstSeenAsFiles:
+            self._foldersFirstSeenAsFiles.discard(canonical)
+            return self._smallRegularFile(posixpath.basename(canonical))
         try:
             return SFTPAttributes.from_stat(os.stat(self._realpath(path)))
         except OSError as error:
