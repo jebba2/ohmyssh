@@ -15,6 +15,7 @@ import paramiko
 from ohmyssh.core.keys import (
     KeyInstallError,
     KeyType,
+    _restrictToCurrentUser,
     buildInstallKeyCommand,
     defaultKeyComment,
     defaultKeyFileName,
@@ -246,10 +247,29 @@ def test_generated_private_key_is_open_to_the_current_user_only_on_windows(tmp_p
     """A file mode does nothing on Windows, where a new file takes on whoever its folder lets in."""
     privatePath = tmp_path / "id_ed25519"
     generateKeyPair(privatePath, KeyType.ED25519, "jeb@laptop", passphrase=None)
-    listing = subprocess.run(["icacls", str(privatePath)], capture_output=True, text=True, check=True).stdout
-    grants = [line.replace(str(privatePath), "").strip() for line in listing.splitlines() if ":(" in line]
+    _assertOnlyTheCurrentUserIsLetIn(privatePath)
+
+
+def _assertOnlyTheCurrentUserIsLetIn(path: Path) -> None:
+    listing = subprocess.run(["icacls", str(path)], capture_output=True, text=True, check=True).stdout
+    grants = [line.replace(str(path), "").strip() for line in listing.splitlines() if ":(" in line]
     assert len(grants) == 1, listing
     assert grants[0].lower().endswith(f"\\{getpass.getuser().lower()}:(f)"), listing
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows keeps permissions in an access control list")
+def test_restricting_a_file_also_drops_entries_it_was_given_directly(tmp_path: Path) -> None:
+    """Some Windows setups put SYSTEM, Administrators, and OWNER RIGHTS on a new private file itself.
+
+    Entries of the file's own are not taken from its folder, so dropping what
+    the folder passed down leaves them. S-1-5-18 is SYSTEM and S-1-3-4 is
+    OWNER RIGHTS.
+    """
+    path = tmp_path / "id_ed25519"
+    path.write_bytes(b"")
+    subprocess.run(["icacls", str(path), "/grant", "*S-1-5-18:F", "*S-1-3-4:F"], capture_output=True, check=True)
+    _restrictToCurrentUser(path)
+    _assertOnlyTheCurrentUserIsLetIn(path)
 
 
 def test_generated_key_logs_in(hostKey: paramiko.PKey, tmp_path: Path) -> None:

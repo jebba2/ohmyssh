@@ -109,21 +109,26 @@ def _restrictToCurrentUser(path: Path) -> None:
 
     Windows ignores file modes. A new file takes on whoever its folder lets in,
     and OpenSSH refuses a private key that anyone but its owner can reach. This
-    drops what the file took from its folder and grants the current user full
-    control. Raises OSError if Windows refuses.
+    drops every entry the file has and grants the current user full control.
+    Raises OSError if Windows refuses.
     """
     if sys.platform != "win32":
         return
+    icacls = _windowsSystemProgram("icacls.exe")
     try:
         identity = subprocess.run(
             [_windowsSystemProgram("whoami.exe"), "/user", "/fo", "csv", "/nh"],
             capture_output=True, text=True, check=True, creationflags=subprocess.CREATE_NO_WINDOW,
         )
         userSid = next(csv.reader([identity.stdout]))[1]
-        subprocess.run(
-            [_windowsSystemProgram("icacls.exe"), str(path), "/inheritance:r", "/grant:r", f"*{userSid}:F"],
-            capture_output=True, text=True, check=True, creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+        # The reset swaps entries of the file's own for the folder's, which the second step
+        # can then drop. Some systems create the file with entries of its own, and dropping
+        # what came from the folder would leave those in place.
+        for arguments in (["/reset"], ["/inheritance:r", "/grant:r", f"*{userSid}:F"]):
+            subprocess.run(
+                [icacls, str(path), *arguments],
+                capture_output=True, text=True, check=True, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
     except (subprocess.CalledProcessError, IndexError, StopIteration) as error:
         raise OSError(f"Could not restrict {path} to the current user: {error}") from error
 
