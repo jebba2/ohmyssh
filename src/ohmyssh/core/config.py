@@ -92,6 +92,8 @@ class AppSettings:
     refreshIntervalSeconds: int = 30
     theme: str = "dark"
     terminalFontSize: int = 11
+    # The program the file browser opens text files with; empty means the platform's own editor.
+    textEditor: str = ""
 
 
 def _readInt(section: dict[str, object], key: str, default: int) -> int:
@@ -121,6 +123,7 @@ def loadSettings(path: Path) -> AppSettings:
         refreshIntervalSeconds=_readInt(general, "refresh_interval", defaults.refreshIntervalSeconds),
         theme=_readStr(ui, "theme", defaults.theme),
         terminalFontSize=_readInt(ui, "terminal_font_size", defaults.terminalFontSize),
+        textEditor=_readStr(general, "text_editor", defaults.textEditor).strip(),
     )
     if settings.refreshIntervalSeconds < 1:
         raise ValueError("refresh_interval must be at least 1 second")
@@ -133,7 +136,7 @@ def saveSettings(path: Path, settings: AppSettings) -> None:
     """Write settings to ``path``, creating parent directories as needed."""
     # TOML keys mirror OmnySSH's config.toml where an equivalent exists.
     document = {
-        "general": {"refresh_interval": settings.refreshIntervalSeconds},
+        "general": {"refresh_interval": settings.refreshIntervalSeconds, "text_editor": settings.textEditor},
         "ui": {"theme": settings.theme, "terminal_font_size": settings.terminalFontSize},
     }
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -29,9 +29,25 @@ def test_load_partial_file_fills_defaults(tmp_path: Path) -> None:
 
 def test_round_trip(tmp_path: Path) -> None:
     path = tmp_path / "nested" / "config.toml"
-    settings = AppSettings(refreshIntervalSeconds=12, theme="light", terminalFontSize=14)
+    settings = AppSettings(
+        refreshIntervalSeconds=12, theme="light", terminalFontSize=14, textEditor=r"C:\Program Files\Notepad++\notepad++.exe"
+    )
     saveSettings(path, settings)
     assert loadSettings(path) == settings
+
+
+def test_text_editor_defaults_to_the_platform_editor_and_is_read_from_general(tmp_path: Path) -> None:
+    assert AppSettings().textEditor == ""
+    path = tmp_path / "config.toml"
+    path.write_text("[general]\ntext_editor = '  /usr/bin/gedit  '\n", encoding="utf-8")
+    assert loadSettings(path).textEditor == "/usr/bin/gedit"
+
+
+def test_text_editor_must_be_a_string(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text("[general]\ntext_editor = ['code', '--wait']\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="text_editor must be a string"):
+        loadSettings(path)
 
 
 def test_invalid_refresh_interval_rejected(tmp_path: Path) -> None:
