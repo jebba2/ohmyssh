@@ -59,7 +59,11 @@ def _pipeSockets(channel: paramiko.Channel, target: socket.socket) -> None:
         for thread in pumps:
             thread.join()
         target.close()
-        channel.close()
+        try:
+            channel.close()
+        except (OSError, EOFError, paramiko.SSHException):
+            # The client dropped the connection first, so there is nobody left to tell.
+            pass
 
     for thread in pumps:
         thread.start()
