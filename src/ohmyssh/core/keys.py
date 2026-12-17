@@ -11,10 +11,13 @@ them as their own. Existing files are never overwritten.
 
 from __future__ import annotations
 
+import csv
 import getpass
 import os
 import re
 import socket
+import subprocess
+import sys
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -96,10 +99,45 @@ def _newPrivateKey(keyType: KeyType) -> ed25519.Ed25519PrivateKey | rsa.RSAPriva
     return ed25519.Ed25519PrivateKey.generate()
 
 
+def _windowsSystemProgram(name: str) -> str:
+    """Full path of a program in the Windows system folder, so a same-named file elsewhere never runs."""
+    return str(Path(os.environ["SystemRoot"]) / "System32" / name)
+
+
+def _restrictToCurrentUser(path: Path) -> None:
+    """Let only the current user into ``path`` on Windows; elsewhere the file mode already does.
+
+    Windows ignores file modes. A new file takes on whoever its folder lets in,
+    and OpenSSH refuses a private key that anyone but its owner can reach. This
+    drops what the file took from its folder and grants the current user full
+    control. Raises OSError if Windows refuses.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        identity = subprocess.run(
+            [_windowsSystemProgram("whoami.exe"), "/user", "/fo", "csv", "/nh"],
+            capture_output=True, text=True, check=True, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        userSid = next(csv.reader([identity.stdout]))[1]
+        subprocess.run(
+            [_windowsSystemProgram("icacls.exe"), str(path), "/inheritance:r", "/grant:r", f"*{userSid}:F"],
+            capture_output=True, text=True, check=True, creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except (subprocess.CalledProcessError, IndexError, StopIteration) as error:
+        raise OSError(f"Could not restrict {path} to the current user: {error}") from error
+
+
 def _writeNewFile(path: Path, data: bytes, mode: int) -> None:
-    """Create ``path`` with ``mode``, failing if it already exists."""
+    """Create ``path`` with ``mode``, failing if it already exists.
+
+    A mode that shuts out group and others is enforced before any data is
+    written, so the contents are never readable by anyone else.
+    """
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     with os.fdopen(descriptor, "wb") as handle:
+        if mode & 0o077 == 0:
+            _restrictToCurrentUser(path)
         handle.write(data)
 
 

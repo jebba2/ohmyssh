@@ -1157,7 +1157,8 @@ def test_transfer_strip_keeps_its_bar_when_the_file_name_is_long(
 ) -> None:
     localDir = tmp_path / "local"
     localDir.mkdir()
-    longName = "n" * 240 + ".bin"
+    # Long enough to overflow the label, short enough that the full path stays under Windows' 260 characters.
+    longName = "n" * 120 + ".bin"
     (localDir / longName).write_bytes(b"\x00" * (8 * 1024 * 1024))
     host = hostFor(sftpServer, identityFile=clientKeyFile)
     store.add(host)

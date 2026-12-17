@@ -100,6 +100,7 @@ Keep this file current with the features and commands that exist. Tick the boxes
 - [ ] `Ctrl+C` with a selection still interrupts the running program and leaves the clipboard alone
 - [ ] After `seq 1 5000` fills the scrollback, a dragged selection follows the pointer without lag, the wheel scrolls smoothly while text is selected, and holding the drag while turning the wheel extends the selection across several screens
 - [ ] Dragging a selection above the top edge scrolls back through history and below the bottom edge scrolls toward the live screen, with the selection growing as it goes; pulling the pointer farther from the edge scrolls faster; bringing it back inside or releasing the button stops the scrolling
+- [ ] With `ping` or `seq` still printing, a selection drag keeps the view on the same lines instead of jumping to the bottom; after releasing, the next output returns the view to the bottom
 - [ ] `exit` in the shell shows "Connection closed" and renames the tab "(closed)"
 - [ ] Closing the tab with its X closes the channel; the Dashboard tab has no X
 - [ ] Two tabs on the same host share one SSH connection (one login line in the server's auth log)
@@ -124,6 +125,7 @@ Keep this file current with the features and commands that exist. Tick the boxes
 - [ ] Browse... opens a save dialog and fills Save as with the chosen path
 - [ ] Mismatched passphrases show "Passphrases do not match"; a path whose private or `.pub` file exists shows "... already exists"
 - [ ] OK shows "Generated id_ed25519 and id_ed25519.pub in ..." in the status bar; `ssh-keygen -y -f ~/.ssh/id_ed25519` prints the same key as the `.pub` file
+- [ ] On Windows, `icacls` on the new private key lists your account with `(F)` and nobody else, also when the key was saved outside `~/.ssh`
 - [ ] An RSA key takes a moment but the window stays responsive while it is generated
 - [ ] A key generated with a passphrase prompts for it on first connect; typing the passphrase into the prompt brings the card Online
 - [ ] The prompt title reads "Password or key passphrase for user@host"

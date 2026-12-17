@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import socket
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -12,6 +13,10 @@ import pytest
 
 # Widget tests must not need a display; this has to be set before Qt loads.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if sys.platform == "win32":
+    # The offscreen platform knows no fonts on Windows unless it is told where they are, and
+    # without any, every glyph is a box and no family resolves to itself.
+    os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["SystemRoot"]) / "Fonts"))
 
 # TEST-NET-1 (RFC 5737) is never routed, so a connect to it waits for its timeout.
 BLACKHOLE_ADDRESS = "192.0.2.1"

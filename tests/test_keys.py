@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import getpass
 import os
 import shutil
 import subprocess
@@ -94,10 +95,32 @@ def test_parse_install_output() -> None:
         parseInstallOutput("")
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs a POSIX shell to run the command")
+def _workingBash() -> str | None:
+    """A bash that can run a command, or None.
+
+    On Windows the first bash on PATH is the WSL launcher, which fails when no
+    Linux distribution is installed, so the bash that ships with Git is tried too.
+    """
+    candidates = [shutil.which("bash")]
+    git = shutil.which("git")
+    if os.name == "nt" and git is not None:
+        candidates.append(str(Path(git).parent.parent / "bin" / "bash.exe"))
+    for candidate in candidates:
+        if candidate is None or not Path(candidate).exists():
+            continue
+        if subprocess.run([candidate, "-c", "exit 0"], capture_output=True, check=False).returncode == 0:
+            return candidate
+    return None
+
+
+BASH = _workingBash()
+needsBash = pytest.mark.skipif(BASH is None, reason="needs a working POSIX shell to run the command")
+
+
+@needsBash
 def test_install_command_keeps_an_existing_key_whole_when_the_file_lacks_a_final_newline(tmp_path: Path) -> None:
     environment = {**os.environ, "HOME": str(tmp_path)}
-    bash = shutil.which("bash")
+    bash = BASH
     assert bash is not None
     authorized = tmp_path / ".ssh" / "authorized_keys"
     authorized.parent.mkdir()
@@ -113,10 +136,10 @@ def test_install_command_keeps_an_existing_key_whole_when_the_file_lacks_a_final
     assert authorized.read_bytes() == RSA_KEY.encode() + b"\n"
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs a POSIX shell to run the command")
+@needsBash
 def test_install_command_runs_idempotently_in_a_real_shell(tmp_path: Path) -> None:
     environment = {**os.environ, "HOME": str(tmp_path)}
-    bash = shutil.which("bash")
+    bash = BASH
     assert bash is not None
 
     def run(key: str) -> str:
@@ -216,6 +239,17 @@ def test_generated_key_is_readable_by_openssh(tmp_path: Path) -> None:
     completed = subprocess.run([keygen, "-y", "-f", str(privatePath)], capture_output=True, text=True, check=False)
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.split()[:2] == readPublicKey(publicPath).split()[:2]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows keeps permissions in an access control list")
+def test_generated_private_key_is_open_to_the_current_user_only_on_windows(tmp_path: Path) -> None:
+    """A file mode does nothing on Windows, where a new file takes on whoever its folder lets in."""
+    privatePath = tmp_path / "id_ed25519"
+    generateKeyPair(privatePath, KeyType.ED25519, "jeb@laptop", passphrase=None)
+    listing = subprocess.run(["icacls", str(privatePath)], capture_output=True, text=True, check=True).stdout
+    grants = [line.replace(str(privatePath), "").strip() for line in listing.splitlines() if ":(" in line]
+    assert len(grants) == 1, listing
+    assert grants[0].lower().endswith(f"\\{getpass.getuser().lower()}:(f)"), listing
 
 
 def test_generated_key_logs_in(hostKey: paramiko.PKey, tmp_path: Path) -> None:
