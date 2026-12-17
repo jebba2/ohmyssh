@@ -32,6 +32,11 @@ EXEC_PREFIX = "you ran: "
 SHELL_BANNER = b"welcome\r\n$ "
 
 
+# What a socket or a channel raises once the other end has dropped the connection.
+# There is nobody left to tell, so the forwarding threads take these as the end.
+_CONNECTION_GONE = (OSError, EOFError, paramiko.SSHException)
+
+
 def _pipeSockets(channel: paramiko.Channel, target: socket.socket) -> None:
     """Copy bytes both ways between a channel and a socket until either closes."""
 
@@ -42,12 +47,12 @@ def _pipeSockets(channel: paramiko.Channel, target: socket.socket) -> None:
                 if not data:
                     break
                 writeTo.sendall(data)
-        except OSError:
+        except _CONNECTION_GONE:
             pass
         finally:
             try:
                 writeTo.shutdown(socket.SHUT_WR)
-            except OSError:
+            except _CONNECTION_GONE:
                 pass
 
     pumps = [
@@ -61,8 +66,7 @@ def _pipeSockets(channel: paramiko.Channel, target: socket.socket) -> None:
         target.close()
         try:
             channel.close()
-        except (OSError, EOFError, paramiko.SSHException):
-            # The client dropped the connection first, so there is nobody left to tell.
+        except _CONNECTION_GONE:
             pass
 
     for thread in pumps:
@@ -273,6 +277,9 @@ class TestSshServer:
         self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._listener.bind(("127.0.0.1", 0))
         self._listener.listen(5)
+        # The accept loop wakes this often to notice a stop. On Linux, closing the socket does
+        # not wake a thread waiting in accept, and every stop would wait out its join.
+        self._listener.settimeout(0.2)
         self._transports: list[paramiko.Transport] = []
         self._stopping = threading.Event()
         self._thread = threading.Thread(target=self._acceptLoop, daemon=True)
@@ -308,6 +315,8 @@ class TestSshServer:
         while not self._stopping.is_set():
             try:
                 client, _ = self._listener.accept()
+            except socket.timeout:
+                continue
             except OSError:
                 return
             transport = paramiko.Transport(client)
