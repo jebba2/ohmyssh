@@ -63,6 +63,23 @@ def test_scrollback_keeps_lines_that_scroll_off() -> None:
     assert [line.rstrip() for line in session.scrollbackLines()] == ["a", "b"]
 
 
+def test_scrollback_length_counts_rows_that_scrolled_off() -> None:
+    session = TerminalSession(cols=20, rows=3)
+    assert session.scrollbackLength() == 0
+    session.feed(b"a\r\nb\r\nc\r\nd\r\ne")
+    assert session.scrollbackLength() == 2
+
+
+def test_scrollback_lines_can_return_only_a_range_of_rows() -> None:
+    session = TerminalSession(cols=20, rows=3)
+    session.feed(b"\r\n".join(f"row{i}".encode() for i in range(10)))
+    assert session.scrollbackLength() == 7
+    assert [line.rstrip() for line in session.scrollbackLines(2, 5)] == ["row2", "row3", "row4"]
+    assert [line.rstrip() for line in session.scrollbackLines(5, 99)] == ["row5", "row6"]
+    assert session.scrollbackLines(7, 9) == []
+    assert len(session.scrollbackLines(0, 1)[0]) == 20
+
+
 def test_new_session_marks_every_row_dirty() -> None:
     session = TerminalSession(cols=20, rows=5)
     assert session.takeDirtyRows() == {0, 1, 2, 3, 4}

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import sys
+import time
+from collections.abc import Callable
 
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QFontDatabase, QFontInfo, QFontMetricsF, QGuiApplication, QWheelEvent
 from PySide6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
 from pytestqt.qtbot import QtBot
 
+from ohmyssh.core.terminal import SCROLLBACK_LINES
 from ohmyssh.ui.terminalWidget import TerminalWidget
 from ohmyssh.ui.theme import PREFERRED_MONOSPACE, monospaceFamily
 
@@ -165,10 +168,10 @@ def test_visible_lines_match_session_when_not_scrolled(qtbot: QtBot) -> None:
 def _shownTerminal(qtbot: QtBot, cols: int = 40, rows: int = 5) -> TerminalWidget:
     widget = TerminalWidget()
     qtbot.addWidget(widget)
-    widget.show()
+    with qtbot.waitExposed(widget):
+        widget.show()
     cellWidth, cellHeight = widget.cellSize()
     widget.resize(cellWidth * cols, cellHeight * rows)
-    qtbot.waitExposed(widget)
     return widget
 
 
@@ -258,3 +261,72 @@ def test_selecting_in_a_scrolled_back_view_reads_history(qtbot: QtBot) -> None:
     _drag(widget, qtbot, (1, 0), (3, 5))
     assert widget.selectedText() == "line1\nline2\nline3"
     assert widget.cellAtPoint(_cellCenter(widget, 1, 3)) == (1, 3)
+
+
+def test_turning_the_wheel_during_a_drag_extends_the_selection_past_one_screen(qtbot: QtBot) -> None:
+    widget = _shownTerminal(qtbot)
+    widget.feed(b"\r\n".join(f"line{i}".encode() for i in range(20)))
+    qtbot.mousePress(widget, Qt.MouseButton.LeftButton, pos=_cellCenter(widget, 4, 5))
+    _wheel(widget, 2)
+    assert widget.visibleLines()[0].startswith("line9")
+    qtbot.mouseMove(widget, pos=_cellCenter(widget, 0, 0))
+    qtbot.mouseRelease(widget, Qt.MouseButton.LeftButton, pos=_cellCenter(widget, 0, 0))
+    assert widget.selectedText().split("\n") == [f"line{i}" for i in range(9, 20)]
+
+
+def test_buffer_lines_can_return_a_range_that_spans_history_and_screen(qtbot: QtBot) -> None:
+    widget = _shownTerminal(qtbot)
+    widget.feed(b"\r\n".join(f"line{i}".encode() for i in range(20)))
+    assert len(widget.bufferLines()) == 20
+    assert [line.rstrip() for line in widget.bufferLines(13, 17)] == ["line13", "line14", "line15", "line16"]
+    assert [line.rstrip() for line in widget.bufferLines(18, 99)] == ["line18", "line19"]
+    assert widget.bufferLines(20, 25) == []
+
+
+def _fillScrollback(widget: TerminalWidget, historyLines: int) -> None:
+    """Feed enough output to leave ``historyLines`` rows above the screen."""
+    rows = widget.session.size()[1]
+    widget.feed(b"\r\n".join(f"line{i} ".encode() + b"x" * 60 for i in range(historyLines + rows)))
+    assert widget.session.scrollbackLength() == historyLines
+
+
+def _fastest(action: Callable[[], object], repeats: int = 5) -> float:
+    """The shortest of several timings, which leaves out pauses caused by other work on the machine."""
+    timings: list[float] = []
+    for _ in range(repeats):
+        started = time.perf_counter()
+        action()
+        timings.append(time.perf_counter() - started)
+    return min(timings)
+
+
+def test_repaint_with_a_selection_costs_about_the_same_as_without(qtbot: QtBot) -> None:
+    """Dragging a selection repaints on every mouse move, so a slow repaint makes selecting crawl."""
+    widget = _shownTerminal(qtbot, cols=120, rows=40)
+    _fillScrollback(widget, SCROLLBACK_LINES)
+    for wheelSteps in (0, 100):
+        _wheel(widget, wheelSteps)
+        widget.clearSelection()
+        plain = _fastest(widget.grab)
+        _drag(widget, qtbot, (2, 0), (30, 20))
+        assert widget.selectedText() != ""
+        selected = _fastest(widget.grab)
+        assert selected < plain * 3, f"scrolled {wheelSteps} steps: {selected * 1000:.1f} ms vs {plain * 1000:.1f} ms"
+
+
+def test_scrolling_and_output_cost_does_not_grow_with_the_scrollback(qtbot: QtBot) -> None:
+    """A full scrollback must scroll, repaint, and take output as fast as a nearly empty one."""
+
+    def timings(historyLines: int) -> dict[str, float]:
+        widget = _shownTerminal(qtbot, cols=120, rows=40)
+        _fillScrollback(widget, historyLines)
+        _wheel(widget, 10)
+        scrolledRepaint = _fastest(widget.grab)
+        wheel = _fastest(lambda: [_wheel(widget, step) for step in (1, -1) * 10])
+        output = _fastest(lambda: [widget.feed(b"y") for _ in range(20)])
+        return {"scrolled repaint": scrolledRepaint, "wheel": wheel, "output": output}
+
+    short = timings(100)
+    full = timings(SCROLLBACK_LINES)
+    for name in short:
+        assert full[name] < short[name] * 5, f"{name}: {full[name] * 1000:.2f} ms vs {short[name] * 1000:.2f} ms"

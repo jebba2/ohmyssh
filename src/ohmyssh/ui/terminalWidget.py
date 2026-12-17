@@ -154,30 +154,40 @@ class TerminalWidget(QWidget):
         A selection stays on its lines because they keep their place in the
         buffer, except when full scrollback starts dropping old lines.
         """
-        historyWasFull = len(self.session.scrollbackLines()) >= SCROLLBACK_LINES
+        historyWasFull = self.session.scrollbackLength() >= SCROLLBACK_LINES
         self.session.feed(data)
         self._scrollOffset = 0
         if historyWasFull:
             self._selection = None
         self.update()
 
-    def bufferLines(self) -> list[str]:
-        """Scrollback followed by the live screen; selections index into this."""
-        return self.session.scrollbackLines() + self.session.lines()
+    def bufferLines(self, start: int = 0, end: int | None = None) -> list[str]:
+        """Scrollback followed by the live screen; selections index into this.
+
+        ``start`` and ``end`` pick a half-open range of buffer rows, and only
+        those rows are turned into text.
+        """
+        historyLength = self.session.scrollbackLength()
+        if end is None:
+            end = historyLength + self.session.size()[1]
+        screenRows = self.session.lines()[max(0, start - historyLength) : max(0, end - historyLength)]
+        return self.session.scrollbackLines(start, end) + screenRows
+
+    def _bufferLine(self, row: int) -> str:
+        """The text of one buffer row, or an empty string past the end."""
+        lines = self.bufferLines(row, row + 1)
+        return lines[0] if lines else ""
 
     def _viewTop(self) -> int:
         """The buffer row shown at the top of the widget."""
-        rows = self.session.size()[1]
-        return max(0, len(self.bufferLines()) - self._scrollOffset - rows)
+        return max(0, self.session.scrollbackLength() - self._scrollOffset)
 
     def visibleLines(self) -> list[str]:
         """Return the rows currently shown, honoring the scrollback offset."""
         if self._scrollOffset == 0:
             return self.session.lines()
-        combined = self.bufferLines()
-        rows = self.session.size()[1]
-        end = len(combined) - self._scrollOffset
-        return combined[max(0, end - rows) : end]
+        top = self._viewTop()
+        return self.bufferLines(top, top + self.session.size()[1])
 
     # Selection
 
@@ -229,7 +239,7 @@ class TerminalWidget(QWidget):
         cell = CellPosition(row, col)
         if self._clickCount == 2 and self._isRepeatClick(cell):
             # Third click in a row selects the whole line.
-            line = self.bufferLines()[row] if row < len(self.bufferLines()) else ""
+            line = self._bufferLine(row)
             self._setSelection(Selection(CellPosition(row, 0), CellPosition(row, max(0, len(line.rstrip()) - 1))))
             self._noteClick(cell, 0)
             return
@@ -244,9 +254,7 @@ class TerminalWidget(QWidget):
             super().mouseDoubleClickEvent(event)
             return
         row, col = self.cellAtPoint(event.position().toPoint())
-        lines = self.bufferLines()
-        line = lines[row] if row < len(lines) else ""
-        start, end = wordSpanAt(line, col)
+        start, end = wordSpanAt(self._bufferLine(row), col)
         self._dragging = False
         self._noteClick(CellPosition(row, col), 2)
         if end > start:
@@ -287,7 +295,7 @@ class TerminalWidget(QWidget):
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         steps = event.angleDelta().y() / 120.0
-        historyLength = len(self.session.scrollbackLines())
+        historyLength = self.session.scrollbackLength()
         wanted = self._scrollOffset + round(steps * WHEEL_LINES_PER_STEP)
         self._scrollOffset = max(0, min(historyLength, wanted))
         event.accept()

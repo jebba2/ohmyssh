@@ -8,6 +8,7 @@ turns a named key press into the bytes a VT100-style terminal would send.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import islice
 
 import pyte
 from pyte.screens import Char
@@ -104,12 +105,21 @@ class TerminalSession:
         """Return the styled character at a screen position."""
         return self._screen.buffer[y][x]
 
-    def scrollbackLines(self) -> list[str]:
-        """Return rows that scrolled off the top, oldest first."""
+    def scrollbackLength(self) -> int:
+        """Return how many rows have scrolled off the top."""
+        return len(self._screen.history.top)
+
+    def scrollbackLines(self, start: int = 0, end: int | None = None) -> list[str]:
+        """Return rows that scrolled off the top, oldest first.
+
+        ``start`` and ``end`` pick a half-open range of rows. Building a row's
+        text costs a lookup per column, so callers that paint or scroll ask for
+        only the rows they show.
+        """
         cols = self._screen.columns
         return [
             "".join(row[x].data if x in row else " " for x in range(cols))
-            for row in self._screen.history.top
+            for row in islice(self._screen.history.top, start, end)
         ]
 
     def takeDirtyRows(self) -> set[int]:

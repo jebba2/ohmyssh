@@ -98,6 +98,7 @@ Keep this file current with the features and commands that exist. Tick the boxes
 - [ ] Right-click offers Copy (only with a selection) and Paste
 - [ ] A selection stays on the same text while scrolling back with the wheel and while new output scrolls the screen; a plain click clears it
 - [ ] `Ctrl+C` with a selection still interrupts the running program and leaves the clipboard alone
+- [ ] After `seq 1 5000` fills the scrollback, a dragged selection follows the pointer without lag, the wheel scrolls smoothly while text is selected, and holding the drag while turning the wheel extends the selection across several screens
 - [ ] `exit` in the shell shows "Connection closed" and renames the tab "(closed)"
 - [ ] Closing the tab with its X closes the channel; the Dashboard tab has no X
 - [ ] Two tabs on the same host share one SSH connection (one login line in the server's auth log)
