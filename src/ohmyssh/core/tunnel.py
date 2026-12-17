@@ -27,7 +27,7 @@ from ohmyssh.core.connections import ConnectionPool
 from ohmyssh.core.forwards import ForwardKind, PortForward
 from ohmyssh.core.hosts import Host
 from ohmyssh.core.socks import SocksError, SocksRequest, readSocksRequest, sendSocksReply
-from ohmyssh.core.ssh import Address, SshAuthError, SshClient, SshError
+from ohmyssh.core.ssh import Address, SshAuthError, SshClient, SshError, closeQuietly
 
 logger = logging.getLogger(__name__)
 
@@ -82,13 +82,6 @@ class _Stream(Protocol):
     def shutdown(self, how: int, /) -> None: ...
 
     def close(self) -> None: ...
-
-
-def _closeQuietly(stream: _Stream) -> None:
-    try:
-        stream.close()
-    except (OSError, EOFError):
-        pass
 
 
 def _remoteBindAddress(forward: PortForward) -> str:
@@ -224,7 +217,7 @@ class Tunnel:
         if client is not None:
             self._cancelRemoteForwards(client)
         for listener, _ in self._listeners:
-            _closeQuietly(listener)
+            closeQuietly(listener)
         for thread in self._acceptThreads:
             thread.join(THREAD_JOIN_SECONDS)
         self._listeners = []
@@ -233,7 +226,7 @@ class Tunnel:
             streams = list(self._streams)
             self._streams = set()
         for stream in streams:
-            _closeQuietly(stream)
+            closeQuietly(stream)
 
     # Local listeners
 
@@ -255,7 +248,7 @@ class Tunnel:
                 self._listeners.append((listener, forward))
         except OSError:
             for listener, _ in self._listeners:
-                _closeQuietly(listener)
+                closeQuietly(listener)
             self._listeners = []
             raise
         for listener, forward in self._listeners:
@@ -293,7 +286,7 @@ class Tunnel:
             channel = self._openChannel(destination, peer)
         except SshError as error:
             logger.warning("Local forward %s on %s: %s", forward.spec(), self.host.name, error)
-            _closeQuietly(connection)
+            closeQuietly(connection)
             return
         self._pipe(connection, channel)
 
@@ -303,20 +296,20 @@ class Tunnel:
             request = readSocksRequest(connection)
         except (SocksError, OSError) as error:
             logger.debug("SOCKS client on %s rejected: %s", forward.spec(), error)
-            _closeQuietly(connection)
+            closeQuietly(connection)
             return
         try:
             channel = self._openChannel((request.host, request.port), peer)
         except SshError as error:
             logger.warning("SOCKS connect to %s:%s via %s: %s", request.host, request.port, self.host.name, error)
             self._sendSocksReplyQuietly(connection, request, granted=False)
-            _closeQuietly(connection)
+            closeQuietly(connection)
             return
         try:
             sendSocksReply(connection, request, granted=True)
         except OSError:
-            _closeQuietly(connection)
-            _closeQuietly(channel)
+            closeQuietly(connection)
+            closeQuietly(channel)
             return
         connection.settimeout(None)
         self._pipe(connection, channel)
@@ -354,7 +347,7 @@ class Tunnel:
             connection = socket.create_connection(destination, timeout=CONNECT_TIMEOUT_SECONDS)
         except OSError as error:
             logger.warning("Remote forward %s on %s: %s", forward.spec(), self.host.name, error)
-            _closeQuietly(channel)
+            closeQuietly(channel)
             return
         connection.settimeout(None)
         self._pipe(channel, connection)
@@ -389,8 +382,8 @@ class Tunnel:
         def closeWhenDone() -> None:
             for thread in pumps:
                 thread.join()
-            _closeQuietly(first)
-            _closeQuietly(second)
+            closeQuietly(first)
+            closeQuietly(second)
             with self._streamsLock:
                 self._streams.difference_update((first, second))
 

@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import paramiko
 
@@ -33,8 +33,20 @@ def _describeFailure(error: Exception) -> str:
     return str(error) or "connection closed"
 
 
-def _closeQuietly(stream: socket.socket | paramiko.Channel) -> None:
-    """Shut down and close a socket or channel from any thread, waking a reader blocked on it."""
+class _Closable(Protocol):
+    """What sockets and paramiko channels have in common for being closed."""
+
+    def shutdown(self, how: int, /) -> None: ...
+
+    def close(self) -> None: ...
+
+
+def closeQuietly(stream: _Closable) -> None:
+    """Shut down and close a socket or channel from any thread, waking a reader blocked on it.
+
+    The shutdown matters on Linux, where closing a socket alone leaves a thread waiting
+    in recv on it asleep and never tells the other end that the connection is over.
+    """
     try:
         stream.shutdown(socket.SHUT_RDWR)
     except (OSError, EOFError, paramiko.SSHException):
@@ -364,7 +376,7 @@ class SshClient:
         self._closing.set()
         pending = self._pendingSocket
         if pending is not None:
-            _closeQuietly(pending)
+            closeQuietly(pending)
         if self._client is not None:
             self._client.close()
             self._client = None
