@@ -12,6 +12,7 @@ from ohmyssh.core.connections import ConnectionPool
 from ohmyssh.core.hosts import Host
 from ohmyssh.core.sftp import FileEntry, TransferProgress, TransferResult
 from ohmyssh.core.ssh import SshCredentials
+from ohmyssh.core.textFiles import MAX_REMOTE_EDIT_BYTES
 from ohmyssh.ui.sftpBridge import SftpBridge
 from tests.sshserver import TEST_PASSWORD, TestSshServer, hostFor
 
@@ -186,6 +187,119 @@ def test_check_exists_reports_each_remote_path(qtbot: QtBot, sftpServer: TestSsh
     with qtbot.waitSignal(bridge.existenceChecked, timeout=WAIT_MS) as checked:
         bridge.checkExists(["/there.txt", "/not-there.txt"])
     assert checked.args == [{"/there.txt": True, "/not-there.txt": False}]
+
+
+def _fetchedCopy(qtbot: QtBot, bridge: SftpBridge, remote: str, tmp_path: Path) -> Path:
+    """Connect, fetch ``remote`` as a working copy, and return the copy's path."""
+    with qtbot.waitSignal(bridge.connected, timeout=WAIT_MS):
+        bridge.start()
+    local = tmp_path / "copies" / Path(remote).name
+    with qtbot.waitSignal(bridge.editCopyFetched, timeout=WAIT_MS) as fetched:
+        bridge.fetchForEditing(remote, local)
+    assert fetched.args == [remote, str(local)]
+    return local
+
+
+def test_fetch_for_editing_downloads_a_working_copy(
+    qtbot: QtBot, sftpServer: TestSshServer, bridge: SftpBridge, tmp_path: Path
+) -> None:
+    (_root(sftpServer) / "app.conf").write_bytes(b"port = 80\n")
+    started: list[str] = []
+    bridge.transferStarted.connect(started.append)
+    local = _fetchedCopy(qtbot, bridge, "/app.conf", tmp_path)
+    assert local.read_bytes() == b"port = 80\n"
+    assert started == ["Opening app.conf"]
+
+
+def test_fetch_for_editing_refuses_folders_missing_files_and_files_too_large_to_edit(
+    qtbot: QtBot, sftpServer: TestSshServer, bridge: SftpBridge, tmp_path: Path
+) -> None:
+    root = _root(sftpServer)
+    (root / "folder").mkdir()
+    with (root / "huge.log").open("wb") as handle:
+        handle.truncate(MAX_REMOTE_EDIT_BYTES + 1)
+    with qtbot.waitSignal(bridge.connected, timeout=WAIT_MS):
+        bridge.start()
+    fetched: list[str] = []
+    bridge.editCopyFetched.connect(lambda remote, _local: fetched.append(remote))
+    for remote, reason in (("/folder", "not a file"), ("/missing.txt", "not a file"), ("/huge.log", "too large")):
+        with qtbot.waitSignal(bridge.transferFailed, timeout=WAIT_MS) as failed:
+            bridge.fetchForEditing(remote, tmp_path / "copies" / Path(remote).name)
+        assert failed.args is not None
+        assert reason in failed.args[1], failed.args
+    assert fetched == []
+    assert not (tmp_path / "copies").exists()
+
+
+def test_save_edit_writes_the_copy_back_and_a_second_save_is_not_a_conflict(
+    qtbot: QtBot, sftpServer: TestSshServer, bridge: SftpBridge, tmp_path: Path
+) -> None:
+    remote = _root(sftpServer) / "app.conf"
+    remote.write_bytes(b"port = 80\n")
+    local = _fetchedCopy(qtbot, bridge, "/app.conf", tmp_path)
+    conflicts: list[str] = []
+    bridge.editConflict.connect(lambda path, _local: conflicts.append(path))
+    for contents in (b"port = 8080\n", b"port = 8443\nlog = on\n"):
+        local.write_bytes(contents)
+        with qtbot.waitSignal(bridge.editSaved, timeout=WAIT_MS) as saved:
+            bridge.saveEdit(local, "/app.conf", replaceChanged=False)
+        assert saved.args == ["/app.conf"]
+        assert remote.read_bytes() == contents
+    assert conflicts == []
+
+
+def test_save_edit_reports_a_conflict_when_the_remote_file_changed_and_replaces_it_only_when_told_to(
+    qtbot: QtBot, sftpServer: TestSshServer, bridge: SftpBridge, tmp_path: Path
+) -> None:
+    remote = _root(sftpServer) / "app.conf"
+    remote.write_bytes(b"port = 80\n")
+    local = _fetchedCopy(qtbot, bridge, "/app.conf", tmp_path)
+    remote.write_bytes(b"port = 80\n# changed on the host by someone else\n")
+    local.write_bytes(b"port = 8080\n")
+    saved: list[str] = []
+    bridge.editSaved.connect(saved.append)
+
+    with qtbot.waitSignal(bridge.editConflict, timeout=WAIT_MS) as conflict:
+        bridge.saveEdit(local, "/app.conf", replaceChanged=False)
+    assert conflict.args == ["/app.conf", str(local)]
+    assert remote.read_bytes() == b"port = 80\n# changed on the host by someone else\n"
+    assert saved == []
+
+    with qtbot.waitSignal(bridge.editSaved, timeout=WAIT_MS):
+        bridge.saveEdit(local, "/app.conf", replaceChanged=True)
+    assert remote.read_bytes() == b"port = 8080\n"
+
+
+def test_save_edit_reports_a_conflict_when_the_remote_file_is_gone(
+    qtbot: QtBot, sftpServer: TestSshServer, bridge: SftpBridge, tmp_path: Path
+) -> None:
+    remote = _root(sftpServer) / "app.conf"
+    remote.write_bytes(b"port = 80\n")
+    local = _fetchedCopy(qtbot, bridge, "/app.conf", tmp_path)
+    remote.unlink()
+    with qtbot.waitSignal(bridge.editConflict, timeout=WAIT_MS):
+        bridge.saveEdit(local, "/app.conf", replaceChanged=False)
+    assert not remote.exists()
+
+
+def test_save_edit_the_server_refuses_reports_the_skip_and_is_not_saved(
+    qtbot: QtBot, sftpServer: TestSshServer, bridge: SftpBridge, tmp_path: Path
+) -> None:
+    remote = _root(sftpServer) / "locked.conf"
+    remote.write_bytes(b"original")
+    local = _fetchedCopy(qtbot, bridge, "/locked.conf", tmp_path)
+    sftpServer.sftpRefusedNames.add("locked.conf")
+    local.write_bytes(b"edited")
+    saved: list[str] = []
+    bridge.editSaved.connect(saved.append)
+    with qtbot.waitSignal(bridge.transferFinished, timeout=WAIT_MS) as finished:
+        bridge.saveEdit(local, "/locked.conf", replaceChanged=False)
+    assert finished.args is not None
+    label, result = finished.args
+    assert label == "Saving locked.conf"
+    assert len(result.skipped) == 1 and "locked.conf" in result.skipped[0]
+    assert saved == []
+    assert remote.read_bytes() == b"original"
 
 
 def test_shutdown_is_safe_before_and_after_connecting(qtbot: QtBot, sftpServer: TestSshServer, pool: ConnectionPool) -> None:

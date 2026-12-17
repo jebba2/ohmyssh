@@ -19,14 +19,22 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from ohmyssh.core.connections import ConnectionPool
 from ohmyssh.core.hosts import Host
-from ohmyssh.core.sftp import ProgressCallback, SftpError, SftpSession, TransferCancelled, TransferResult
+from ohmyssh.core.sftp import FileEntry, ProgressCallback, SftpError, SftpSession, TransferCancelled, TransferResult
 from ohmyssh.core.ssh import SshAuthError, SshError
+from ohmyssh.core.textFiles import MAX_REMOTE_EDIT_BYTES
 
 TransferRun = Callable[[SftpSession, ProgressCallback], TransferResult]
+# A remote file's modified time and size, enough to notice that it changed.
+FileState = tuple[float | None, int]
 
 logger = logging.getLogger(__name__)
 
 THREAD_STOP_TIMEOUT_MS = 5000
+
+
+def _fileState(entry: FileEntry | None) -> FileState | None:
+    """What to compare to tell whether a remote file changed; None when it does not exist."""
+    return None if entry is None else (entry.modified, entry.size)
 
 
 class WorkQueueThread(QThread):
@@ -87,6 +95,12 @@ class SftpBridge(QObject):
     transferFailed = Signal(str, str)
     transferCancelled = Signal()
     transfersIdle = Signal()
+    # A working copy has arrived: remote path, local path.
+    editCopyFetched = Signal(str, str)
+    # A working copy was written back: remote path.
+    editSaved = Signal(str)
+    # The remote file changed since it was fetched, so nothing was written: remote path, local path.
+    editConflict = Signal(str, str)
 
     def __init__(self, host: Host, pool: ConnectionPool, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -94,6 +108,9 @@ class SftpBridge(QObject):
         self._pool = pool
         self._session: SftpSession | None = None
         self._cancel = threading.Event()
+        # What each remote file open for editing looked like when it was fetched or last saved.
+        # Read and written on the transfer thread only.
+        self._editBaselines: dict[str, FileState | None] = {}
         self._browse = WorkQueueThread(self)
         self._transfer = WorkQueueThread(self)
         self._shutDown = False
@@ -144,6 +161,50 @@ class SftpBridge(QObject):
         self._transfer.submit(
             lambda: self._runTransfer(label, lambda session, onProgress: session.download(remote, local, onProgress, self._cancel))
         )
+
+    def fetchForEditing(self, remote: str, local: Path) -> None:
+        """Queue a download of one remote file to the working copy ``local``; answers with ``editCopyFetched``.
+
+        Folders, missing files, and files too large to edit are refused
+        through ``transferFailed``.
+        """
+
+        def run(session: SftpSession, onProgress: ProgressCallback) -> TransferResult:
+            entry = session.statForTransfer(remote)
+            if entry is None or entry.isDir:
+                raise SftpError(f"{remote} is not a file")
+            if entry.size > MAX_REMOTE_EDIT_BYTES:
+                megabytes = MAX_REMOTE_EDIT_BYTES // (1024 * 1024)
+                raise SftpError(f"{remote} is too large to open in an editor (over {megabytes} MB); download it instead")
+            result = session.download(remote, local, onProgress, self._cancel)
+            if result.filesDone == 1:
+                self._editBaselines[remote] = _fileState(entry)
+                self.editCopyFetched.emit(remote, str(local))
+            return result
+
+        self._transfer.submit(lambda: self._runTransfer(f"Opening {posixpath.basename(remote)}", run))
+
+    def saveEdit(self, local: Path, remote: str, replaceChanged: bool) -> None:
+        """Queue writing the working copy ``local`` back over ``remote``; answers with ``editSaved``.
+
+        When the remote file is no longer as it was when it was fetched or
+        last saved, nothing is written and the answer is ``editConflict``,
+        unless ``replaceChanged`` says to write anyway. Time stamps are whole
+        seconds, so a change that keeps the size within the same second is
+        not noticed.
+        """
+
+        def run(session: SftpSession, onProgress: ProgressCallback) -> TransferResult:
+            if not replaceChanged and _fileState(session.statForTransfer(remote)) != self._editBaselines.get(remote):
+                self.editConflict.emit(remote, str(local))
+                return TransferResult()
+            result = session.saveOver(local, remote, onProgress, self._cancel)
+            if result.filesDone == 1:
+                self._editBaselines[remote] = _fileState(session.statForTransfer(remote))
+                self.editSaved.emit(remote)
+            return result
+
+        self._transfer.submit(lambda: self._runTransfer(f"Saving {posixpath.basename(remote)}", run))
 
     def cancelTransfers(self) -> None:
         """Stop the running transfer at its next chunk and drop the queued ones."""

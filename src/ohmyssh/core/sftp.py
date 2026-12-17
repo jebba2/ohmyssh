@@ -199,9 +199,17 @@ class SftpSession:
         return self._listWith(self._browse, path)
 
     def stat(self, path: str) -> FileEntry | None:
-        """Describe a remote path, or None when nothing is there."""
+        """Describe a remote path, or None when nothing is there. For the browsing thread."""
+        return self._statWith(self._browse, path)
+
+    def statForTransfer(self, path: str) -> FileEntry | None:
+        """The same as ``stat``, on the transfer channel, for the thread that runs transfers."""
+        return self._statWith(self._transfer, path)
+
+    @staticmethod
+    def _statWith(channel: paramiko.SFTPClient, path: str) -> FileEntry | None:
         try:
-            attributes = self._browse.stat(path)
+            attributes = channel.stat(path)
         except FileNotFoundError:
             return None
         except (OSError, paramiko.SSHException) as error:
@@ -256,6 +264,18 @@ class SftpSession:
         skipped: list[str] = []
         items = self._planLocal(local, remote, skipped)
         return self._run(items, skipped, onProgress, cancel, self._uploadFile, self._ensureRemoteDir, self._removeRemote)
+
+    def saveOver(self, local: Path, remote: str, onProgress: ProgressCallback, cancel: threading.Event) -> TransferResult:
+        """Write a local file's contents into the remote file ``remote``, as saving it in an editor would.
+
+        Unlike ``upload``, the remote file keeps its own permissions, and a
+        save that fails or is cancelled never removes the remote file. The
+        file is written in place, so a save cut off partway leaves it short.
+        """
+        if not local.is_file():
+            raise SftpError(f"{local} is missing")
+        item = _Item(local.name, str(local), remote, False, local.stat().st_size, None)
+        return self._run([item], [], onProgress, cancel, self._uploadFile, self._ensureRemoteDir, lambda _item: None)
 
     def download(self, remote: str, local: Path, onProgress: ProgressCallback, cancel: threading.Event) -> TransferResult:
         """Copy a remote file or folder to the local path ``local``."""

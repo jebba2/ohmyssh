@@ -243,6 +243,8 @@ class TestSshServer:
         self.sftpRoot = sftpRoot
         # Files with these names are refused with "permission denied" over SFTP.
         self.sftpRefusedNames: set[str] = set()
+        # Every permission change a client asked for over SFTP, as (remote path, mode).
+        self.sftpModeChanges: list[tuple[str, int | None]] = []
         self.authAttempts: list[tuple[str, str]] = []
         self.commands: list[str] = []
         self.ptyRequests: list[tuple[str, int, int]] = []
@@ -307,7 +309,7 @@ class TestSshServer:
             if self.sftpRoot is not None:
                 transport.set_subsystem_handler(
                     "sftp", paramiko.SFTPServer, DirectorySftpServer,
-                    root=self.sftpRoot, refusedNames=self.sftpRefusedNames,
+                    root=self.sftpRoot, refusedNames=self.sftpRefusedNames, modeChanges=self.sftpModeChanges,
                 )
             handler = _Handler(self)
             handler.transport = transport

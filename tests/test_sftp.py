@@ -332,6 +332,74 @@ def test_transfers_preserve_permission_bits(
     assert (tmp_path / "back.sh").stat().st_mode & 0o777 == 0o750
 
 
+# Saving an edited copy
+
+
+def test_stat_for_transfer_describes_a_path_like_stat(sftpServer: TestSshServer, session: SftpSession) -> None:
+    (_root(sftpServer) / "notes.txt").write_bytes(b"12345")
+    entry = session.statForTransfer("/notes.txt")
+    assert entry is not None
+    assert (entry.name, entry.path, entry.size, entry.isDir) == ("notes.txt", "/notes.txt", 5, False)
+    assert entry == session.stat("/notes.txt")
+    assert session.statForTransfer("/nope") is None
+
+
+def test_save_over_replaces_the_contents_and_leaves_the_permissions_alone(
+    sftpServer: TestSshServer, session: SftpSession, tmp_path: Path
+) -> None:
+    """An upload copies the local file's mode across; a save must not, or a key file edited from Windows turns world-writable."""
+    remote = _root(sftpServer) / "authorized_keys"
+    remote.write_bytes(b"old content that is longer")
+    local = tmp_path / "authorized_keys"
+    local.write_bytes(b"new")
+    reports: list[TransferProgress] = []
+    result = session.saveOver(local, "/authorized_keys", reports.append, _never())
+    assert remote.read_bytes() == b"new"
+    assert (result.filesDone, result.bytesDone, result.skipped) == (1, 3, [])
+    assert reports[-1].bytesDone == 3
+    assert sftpServer.sftpModeChanges == []
+
+    session.upload(local, "/uploaded", _ignoreProgress, _never())
+    assert [path for path, _ in sftpServer.sftpModeChanges] == ["/uploaded"]
+
+
+def test_save_over_that_the_server_refuses_leaves_the_remote_file_as_it_was(
+    sftpServer: TestSshServer, session: SftpSession, tmp_path: Path
+) -> None:
+    sftpServer.sftpRefusedNames.add("locked.conf")
+    remote = _root(sftpServer) / "locked.conf"
+    remote.write_bytes(b"original")
+    local = tmp_path / "locked.conf"
+    local.write_bytes(b"edited")
+    result = session.saveOver(local, "/locked.conf", _ignoreProgress, _never())
+    assert remote.read_bytes() == b"original"
+    assert result.filesDone == 0
+    assert len(result.skipped) == 1 and "locked.conf" in result.skipped[0]
+
+
+def test_save_over_that_is_cancelled_does_not_remove_the_remote_file(
+    sftpServer: TestSshServer, session: SftpSession, tmp_path: Path
+) -> None:
+    remote = _root(sftpServer) / "big.log"
+    remote.write_bytes(b"original")
+    local = tmp_path / "big.log"
+    local.write_bytes(os.urandom(5 * 1024 * 1024))
+    cancel = threading.Event()
+
+    def cancelAfterFirstChunk(progress: TransferProgress) -> None:
+        if progress.bytesDone > 0:
+            cancel.set()
+
+    with pytest.raises(TransferCancelled):
+        session.saveOver(local, "/big.log", cancelAfterFirstChunk, cancel)
+    assert remote.exists()
+
+
+def test_save_over_of_a_missing_source_is_an_error(session: SftpSession, tmp_path: Path) -> None:
+    with pytest.raises(SftpError, match="missing"):
+        session.saveOver(tmp_path / "missing", "/x", _ignoreProgress, _never())
+
+
 def test_upload_of_a_missing_source_is_an_error(session: SftpSession, tmp_path: Path) -> None:
     with pytest.raises(SftpError, match="missing"):
         session.upload(tmp_path / "missing", "/x", _ignoreProgress, _never())

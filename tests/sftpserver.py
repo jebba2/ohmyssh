@@ -49,12 +49,23 @@ class _FileHandle(SFTPHandle):
 
 
 class DirectorySftpServer(SFTPServerInterface):
-    """Serves a directory tree over SFTP, refusing any file whose name is in ``refusedNames``."""
+    """Serves a directory tree over SFTP, refusing any file whose name is in ``refusedNames``.
 
-    def __init__(self, server: paramiko.ServerInterface, root: Path, refusedNames: set[str]) -> None:
+    Each permission change a client asks for is appended to ``modeChanges``
+    as (remote path, mode), so tests can see it on systems where modes do little.
+    """
+
+    def __init__(
+        self,
+        server: paramiko.ServerInterface,
+        root: Path,
+        refusedNames: set[str],
+        modeChanges: list[tuple[str, int | None]],
+    ) -> None:
         super().__init__(server)
         self._root = root
         self._refusedNames = refusedNames
+        self._modeChanges = modeChanges
 
     def canonicalize(self, path: str) -> str:
         return posixpath.normpath(posixpath.join("/", path))
@@ -143,6 +154,7 @@ class DirectorySftpServer(SFTPServerInterface):
             return _statusFor(error)
 
     def chattr(self, path: str, attr: SFTPAttributes) -> int:
+        self._modeChanges.append((self.canonicalize(path), attr.st_mode))
         try:
             SFTPServer.set_file_attr(str(self._realpath(path)), attr)
             return SFTP_OK
