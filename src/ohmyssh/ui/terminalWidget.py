@@ -157,13 +157,18 @@ class TerminalWidget(QWidget):
     def feed(self, data: bytes) -> None:
         """Apply remote output and snap the view back to the live screen.
 
-        A selection stays on its lines because they keep their place in the
-        buffer, except when full scrollback starts dropping old lines.
+        During a selection drag the view stays on the lines it shows instead,
+        so the text does not move out from under the pointer. A selection
+        stays on its lines because they keep their place in the buffer,
+        except when full scrollback starts dropping old lines.
         """
-        historyWasFull = self.session.scrollbackLength() >= SCROLLBACK_LINES
+        historyBefore = self.session.scrollbackLength()
         self.session.feed(data)
-        self._scrollOffset = 0
-        if historyWasFull:
+        if self._dragging:
+            self._scrollBy(self.session.scrollbackLength() - historyBefore)
+        else:
+            self._scrollOffset = 0
+        if historyBefore >= SCROLLBACK_LINES:
             self._selection = None
         self.update()
 

@@ -321,6 +321,26 @@ def test_auto_scroll_stops_when_the_pointer_comes_back_inside_and_when_the_butto
     assert offsetReleased < 385, "the scrollback ran out, so nothing was left for a stray tick to scroll"
 
 
+def test_output_during_a_drag_leaves_the_view_on_the_same_lines(qtbot: QtBot) -> None:
+    """Output that yanked the view to the bottom mid-drag would pull the text out from under the pointer."""
+    widget = _shownTerminal(qtbot)
+    widget.feed(b"\r\n".join(f"line{i}".encode() for i in range(20)))
+    _wheel(widget, 2)
+    qtbot.mousePress(widget, Qt.MouseButton.LeftButton, pos=_cellCenter(widget, 0, 0))
+    qtbot.mouseMove(widget, pos=_cellCenter(widget, 2, 5))
+    shown = widget.visibleLines()
+    assert shown[0].startswith("line9")
+
+    widget.feed(b"\r\nline20\r\nline21")
+    assert widget.visibleLines() == shown
+    assert widget.scrollOffset() == 8
+
+    qtbot.mouseRelease(widget, Qt.MouseButton.LeftButton, pos=_cellCenter(widget, 2, 5))
+    assert widget.selectedText() == "line9\nline10\nline11"
+    widget.feed(b"\r\nline22")
+    assert widget.scrollOffset() == 0
+
+
 def test_buffer_lines_can_return_a_range_that_spans_history_and_screen(qtbot: QtBot) -> None:
     widget = _shownTerminal(qtbot)
     widget.feed(b"\r\n".join(f"line{i}".encode() for i in range(20)))
