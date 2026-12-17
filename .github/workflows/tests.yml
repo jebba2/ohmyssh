@@ -22,6 +22,8 @@ jobs:
   tests:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    # The suite takes a minute or two; a run that is stuck should not hold a machine for hours.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
