@@ -229,6 +229,8 @@ uv run pytest
 
 The suite spins up an in-process SSH server (paramiko) so the SSH client, connection pool, workers, and main window are tested end to end without mocks. Widget tests run headless with the Qt offscreen platform. Warnings fail the suite.
 
+GitHub runs the same suite on Windows, macOS, and Linux for every push and pull request ([tests.yml](.github/workflows/tests.yml)); the results are under the repository's Actions tab.
+
 See [TESTPLAN.md](TESTPLAN.md) for the manual checklist.
 
 ## Project layout
@@ -239,7 +241,8 @@ src/ohmyssh/ui/     terminalWidget, hostCard, dashboard, dialogs, filePane, sftp
 tests/                pytest suite, including the in-process SSH test server
 examples/             runnable usage examples
 scripts/              build_windows.py, build_macos.py, build_linux.py, build_icon.py
-.github/workflows/    release.yml, builds and attaches the Windows, macOS, and Linux apps when a release is published
+.github/workflows/    tests.yml, runs the suite on Windows, macOS, and Linux for every push and pull request
+                      release.yml, builds and attaches the Windows, macOS, and Linux apps when a release is published
 working/              logs, build artifacts, working copies of remote files open in an editor (ignored by git)
 ```
 

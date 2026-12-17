@@ -1,0 +1,50 @@
+# Run the test suite on Windows, macOS, and Linux for every push and every
+# pull request, so a change that only breaks on a system its author does not
+# have shows up before it reaches a release.
+#
+# The suite needs no display: tests/conftest.py picks Qt's offscreen
+# platform. On Linux, Qt still loads the system's EGL, OpenGL, xkbcommon,
+# fontconfig, and D-Bus libraries, so that job installs them first.
+#
+# One system failing does not stop the others, so a single run shows every
+# system that is broken.
+
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+          - name: macOS arm64
+            os: macos-latest
+          - name: Linux x64
+            os: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install the system libraries Qt loads
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Run the tests
+        run: uv run pytest
