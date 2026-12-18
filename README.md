@@ -183,7 +183,7 @@ The program links against the glibc of the machine that built it, so it runs on 
 
 ## Releasing
 
-Publishing a release on GitHub builds both apps and attaches them to that release. On the repository's Releases page choose "Draft a new release", pick or create a tag such as `v0.2.0`, and click "Publish release". Or from a terminal:
+Publishing a release on GitHub builds all three apps and attaches them to that release. On the repository's Releases page choose "Draft a new release", pick or create a tag such as `v0.2.0`, and click "Publish release". Or from a terminal:
 
 ```sh
 gh release create v0.2.0 --generate-notes
