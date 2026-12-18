@@ -159,6 +159,29 @@ That produces `dist/ohmyssh/ohmyssh.exe` with its support files beside it, using
 
 One-directory builds start faster and are less likely to be quarantined by antivirus software than one-file builds, which unpack to a temp directory on every launch.
 
+### If Windows Security blocks the app
+
+The Windows build is not code-signed, and Windows Security (Microsoft Defender) sometimes quarantines `ohmyssh.exe` as a threat. It has done this to a v1.1 build, under the name `Behavior:Win32/DefenseEvasion.A!ml`.
+
+The `!ml` at the end of that name means a machine-learning model made the call. The file did not match a known virus. Microsoft does not publish what sets the model off, so the exact cause is unknown, but three things about the build make it a likely target:
+
+- It is unsigned, so Windows has no publisher to check it against.
+- Each release is a new file that almost nobody has run yet, so it has no reputation.
+- It is packaged with PyInstaller, which wraps Python and the app's code in a small launcher. Plenty of real malware is packaged the same way, and antivirus products often misjudge PyInstaller apps.
+
+For the same reasons, SmartScreen may show "Windows protected your PC" the first time you run a downloaded copy. Click "More info", then "Run anyway".
+
+Every release file is built by GitHub from the source in this repository, by the workflow in `.github/workflows/release.yml`. If you would rather not trust a download, build the app yourself with the command above, or run it from source.
+
+What you can do when the app is blocked:
+
+- **Get the file back.** Open Windows Security, go to "Virus & threat protection", then "Protection history". Open the entry for `ohmyssh.exe` and use Actions to restore or allow it. This changes only your PC.
+- **Keep the folder together.** The zip unpacks to an `ohmyssh` folder that holds `ohmyssh.exe` and an `_internal` folder. The program will not start without `_internal` beside it, so move or copy the whole folder, never the exe alone.
+- **Tell Microsoft.** Submit the file as a false positive at https://www.microsoft.com/en-us/wdsi/filesubmission. If they agree, they stop flagging that file. A later release is a different file and may need reporting again.
+- **Run from source.** `uv run ohmyssh` runs the same code with no packaged executable involved; see [Setup](#setup).
+
+The lasting fix is to sign the executable, which takes a paid code-signing certificate. The release builds are not signed today.
+
 ## Building a standalone macOS app
 
 ```sh
@@ -191,7 +214,7 @@ gh release create v0.2.0 --generate-notes
 
 The workflow in `.github/workflows/release.yml` then runs `scripts/build_windows.py` on a Windows runner, `scripts/build_macos.py --dmg` on an Apple Silicon macOS runner, and `scripts/build_linux.py` on an x64 Ubuntu runner, and uploads the results to the release as assets:
 
-- `ohmyssh-v0.2.0-windows-x64.zip`, the one-directory build; unzip it and run `ohmyssh/ohmyssh.exe`
+- `ohmyssh-v0.2.0-windows-x64.zip`, the one-directory build; unzip it and run `ohmyssh/ohmyssh.exe`. Windows Security may block it; see [If Windows Security blocks the app](#if-windows-security-blocks-the-app)
 - `ohmyssh-v0.2.0-macos-arm64.dmg`, the disk image described above
 - `ohmyssh-v0.2.0-linux-x64.tar.gz`, the one-directory build; unpack it and run `ohmyssh/ohmyssh`
 
